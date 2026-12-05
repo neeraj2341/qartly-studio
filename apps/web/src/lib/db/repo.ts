@@ -1,0 +1,46 @@
+import type { Beat, LedgerEntry, Project, ProjectSummary, RenderJob } from "../types";
+
+export type NewProject = Partial<Omit<Project, "id" | "created_at" | "updated_at" | "final_video_url" | "final_srt_url">> & {
+  title: string;
+};
+
+export type BeatDraft = Omit<Beat, "id" | "project_id" | "created_at" | "updated_at" | "asset_url">;
+export type BeatPatch = Partial<Omit<Beat, "id" | "project_id" | "created_at" | "updated_at" | "asset_url">>;
+export type ProjectPatch = Partial<Omit<Project, "id" | "created_at" | "updated_at" | "final_video_url" | "final_srt_url">>;
+export type NewJob = Omit<RenderJob, "id" | "created_at" | "completed_at" | "actual_usd" | "gpu_seconds" | "modal_call_id" | "error"> &
+  Partial<Pick<RenderJob, "modal_call_id" | "error">>;
+export type JobPatch = Partial<Omit<RenderJob, "id" | "project_id" | "created_at">>;
+export type NewLedgerEntry = Omit<LedgerEntry, "id" | "created_at">;
+
+export interface Repo {
+  readonly mode: "supabase" | "memory";
+
+  listProjects(): Promise<ProjectSummary[]>;
+  getProject(id: string): Promise<Project | null>;
+  createProject(input: NewProject): Promise<Project>;
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>;
+  deleteProject(id: string): Promise<void>;
+
+  listBeats(projectId: string): Promise<Beat[]>;
+  getBeat(id: string): Promise<Beat | null>;
+  replaceBeats(projectId: string, beats: BeatDraft[]): Promise<Beat[]>;
+  updateBeat(id: string, patch: BeatPatch): Promise<Beat>;
+
+  createJob(job: NewJob): Promise<RenderJob>;
+  getJob(id: string): Promise<RenderJob | null>;
+  updateJob(id: string, patch: JobPatch): Promise<RenderJob>;
+  listJobs(projectId: string, limit?: number): Promise<RenderJob[]>;
+
+  addLedgerEntry(entry: NewLedgerEntry): Promise<void>;
+  monthlySpend(month: string): Promise<number>;
+  projectSpend(projectId: string): Promise<number>;
+
+  /** Signed GET URLs for storage paths (null-safe). */
+  signUrls(paths: string[], expiresInSec?: number): Promise<Record<string, string>>;
+  /** URL the browser can PUT a file to directly. */
+  createUploadUrl(path: string): Promise<{ url: string; method: "PUT" }>;
+}
+
+export class NotFoundError extends Error {
+  status = 404;
+}

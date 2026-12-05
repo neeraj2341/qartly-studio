@@ -1,0 +1,35 @@
+# Render Blueprint — Qartly Studio web app (Next.js 15).
+services:
+  - type: web
+    name: qartly-studio
+    runtime: node
+    rootDir: apps/web
+    # `free` sleeps when idle; Modal webhooks retry with backoff long enough to wake it.
+    # Switch to `starter` for instant responses.
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /manifest.webmanifest
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: APP_BASE_URL
+        sync: false
+      - key: STUDIO_PASSWORD
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: qartly-renders
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: MODAL_SUBMIT_URL
+        sync: false
+      - key: MODAL_DISPATCH_TOKEN
+        sync: false
+      - key: MODAL_WEBHOOK_SECRET
+        sync: false

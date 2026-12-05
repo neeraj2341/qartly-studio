@@ -1,0 +1,70 @@
+{
+  "_qartly": {
+    "model_id": "ltx_video",
+    "output": "video",
+    "requires": ["checkpoints/ltx-video-2b-v0.9.5.safetensors", "text_encoders/t5xxl_fp8_e4m3fn.safetensors"],
+    "notes": "LTX-Video 2B text-to-video. FRAMES must be 8k+1; WIDTH/HEIGHT multiples of 32."
+  },
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": { "ckpt_name": "ltx-video-2b-v0.9.5.safetensors" },
+    "_meta": { "title": "Load LTX-Video" }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": { "clip_name": "t5xxl_fp8_e4m3fn.safetensors", "type": "ltxv" },
+    "_meta": { "title": "Load T5-XXL FP8" }
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "{{PROMPT}}", "clip": ["2", 0] },
+    "_meta": { "title": "Positive" }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "{{NEGATIVE}}, worst quality, inconsistent motion, jittery, distorted", "clip": ["2", 0] },
+    "_meta": { "title": "Negative" }
+  },
+  "5": {
+    "class_type": "LTXVConditioning",
+    "inputs": { "positive": ["3", 0], "negative": ["4", 0], "frame_rate": "{{FPS}}" }
+  },
+  "6": {
+    "class_type": "EmptyLTXVLatentVideo",
+    "inputs": { "width": "{{WIDTH}}", "height": "{{HEIGHT}}", "length": "{{FRAMES}}", "batch_size": 1 }
+  },
+  "7": {
+    "class_type": "LTXVScheduler",
+    "inputs": { "steps": 30, "max_shift": 2.05, "base_shift": 0.95, "stretch": true, "terminal": 0.1, "latent": ["6", 0] }
+  },
+  "8": {
+    "class_type": "KSamplerSelect",
+    "inputs": { "sampler_name": "euler" }
+  },
+  "9": {
+    "class_type": "SamplerCustom",
+    "inputs": {
+      "model": ["1", 0],
+      "add_noise": true,
+      "noise_seed": "{{SEED}}",
+      "cfg": 3.0,
+      "positive": ["5", 0],
+      "negative": ["5", 1],
+      "sampler": ["8", 0],
+      "sigmas": ["7", 0],
+      "latent_image": ["6", 0]
+    }
+  },
+  "10": {
+    "class_type": "VAEDecode",
+    "inputs": { "samples": ["9", 0], "vae": ["1", 2] }
+  },
+  "11": {
+    "class_type": "CreateVideo",
+    "inputs": { "images": ["10", 0], "fps": "{{FPS}}" }
+  },
+  "12": {
+    "class_type": "SaveVideo",
+    "inputs": { "video": ["11", 0], "filename_prefix": "{{FILENAME_PREFIX}}", "format": "mp4", "codec": "h264" }
+  }
+}

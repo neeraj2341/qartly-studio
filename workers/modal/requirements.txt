@@ -1,0 +1,3 @@
+# Local requirements for deploying the Modal app (container deps are declared in common.py).
+modal>=1.0,<2
+fastapi>=0.115
