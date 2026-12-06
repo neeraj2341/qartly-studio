@@ -99,6 +99,8 @@ def tts(text: str, voice: str, out_mp3: str) -> tuple[list[tuple[float, float, s
     dur = probe(out_mp3)["duration"]
     if not words:  # sentence boundaries only → spread words evenly
         tokens = text.split()
+        if len(tokens) <= 1 and len(text) > 12:  # CJK / unspaced scripts → character groups
+            tokens = [text[i : i + 4] for i in range(0, len(text), 4)]
         step = dur / max(1, len(tokens))
         words = [(i * step, (i + 1) * step, w) for i, w in enumerate(tokens)]
     return words, dur
@@ -112,16 +114,27 @@ def srt_time(t: float) -> str:
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
 
 
-def caption_chunks(words: list[tuple[float, float, str]], offset: float, max_words: int, max_sec: float = 2.8):
+SENTENCE_ENDS = (".", "!", "?", ",", ";", ":", "。", "、", "！", "？", "，", "；", "：", "।", "॥", "؟", "،")
+
+
+def caption_chunks(
+    words: list[tuple[float, float, str]], offset: float, max_words: int, max_sec: float = 2.8, joiner: str = " ", max_chars: int = 0
+):
+    """Groups word timings into caption cues. CJK passes joiner="" and a character budget."""
     chunk: list[tuple[float, float, str]] = []
+
+    def text_of(c):
+        return joiner.join(x[2].strip() if joiner == "" else x[2] for x in c)
+
     for w in words:
         chunk.append(w)
-        ends_sentence = w[2].rstrip().endswith((".", "!", "?", ",", ";", ":"))
-        if len(chunk) >= max_words or (chunk[-1][1] - chunk[0][0]) >= max_sec or ends_sentence:
-            yield offset + chunk[0][0], offset + chunk[-1][1], " ".join(x[2] for x in chunk)
+        ends_sentence = w[2].rstrip().endswith(SENTENCE_ENDS)
+        too_long = len(text_of(chunk)) >= max_chars if max_chars else len(chunk) >= max_words
+        if too_long or (chunk[-1][1] - chunk[0][0]) >= max_sec or ends_sentence:
+            yield offset + chunk[0][0], offset + chunk[-1][1], text_of(chunk)
             chunk = []
     if chunk:
-        yield offset + chunk[0][0], offset + chunk[-1][1], " ".join(x[2] for x in chunk)
+        yield offset + chunk[0][0], offset + chunk[-1][1], text_of(chunk)
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +332,9 @@ def _stitch(job: dict, work: str) -> dict:
     beats = sorted(job["beats"], key=lambda b: b["index"])
     video_list, audio_list, srt_entries, warnings = [], [], [], []
     cursor = 0.0
+    # Languages without spaces between words (ja, zh) build captions from characters.
+    no_spaces = bool(job.get("caption_no_spaces"))
+    caption_font = str(job.get("caption_font") or "Noto Sans").replace("'", "").replace(",", "")
 
     for b in beats:
         i = b["index"]
@@ -332,7 +348,7 @@ def _stitch(job: dict, work: str) -> dict:
         voice_path, words, voice_dur = None, [], 0.0
         if narration:
             voice_path = os.path.join(work, f"voice_{i:04}.mp3")
-            words, voice_dur = tts(narration, job["voice"], voice_path)
+            words, voice_dur = tts(narration, b.get("voice") or job["voice"], voice_path)
         seg_dur = max(float(b["duration_sec"]), voice_dur + 0.35)
 
         seg = os.path.join(work, f"seg_{i:04}.mp4")
@@ -351,7 +367,13 @@ def _stitch(job: dict, work: str) -> dict:
 
         video_list.append(seg)
         audio_list.append(wav)
-        for start, end, text in caption_chunks(words, cursor, max_words=4 if vertical else 7):
+        for start, end, text in caption_chunks(
+            words,
+            cursor,
+            max_words=4 if vertical else 7,
+            joiner="" if no_spaces else " ",
+            max_chars=(12 if vertical else 22) if no_spaces else 0,
+        ):
             srt_entries.append((start, min(end, cursor + seg_dur), text))
         cursor += seg_dur
 
@@ -366,7 +388,8 @@ def _stitch(job: dict, work: str) -> dict:
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", alist, "-c", "copy", os.path.join(work, "audio.wav")])
 
     srt_path = os.path.join(work, "captions.srt")
-    with open(srt_path, "w", encoding="utf-8") as f:
+    # Strict UTF-8 (no BOM), LF line endings: what YouTube and every player expect.
+    with open(srt_path, "w", encoding="utf-8", newline=chr(10)) as f:
         for n, (s, e, text) in enumerate(srt_entries, 1):
             f.write(f"{n}\n{srt_time(s)} --> {srt_time(max(e, s + 0.3))}\n{text}\n\n")
 
@@ -374,17 +397,17 @@ def _stitch(job: dict, work: str) -> dict:
     cmd = ["ffmpeg", "-y", "-i", "video.mp4", "-i", "audio.wav", "-map", "0:v", "-map", "1:a"]
     if job.get("burn_captions") and srt_entries:
         style = (
-            "FontName=DejaVu Sans,Bold=1,Outline=2,Shadow=0,BorderStyle=1,Alignment=2,"
+            f"FontName={caption_font},Bold=1,Outline=2,Shadow=0,BorderStyle=1,Alignment=2,"
             + ("FontSize=13,MarginV=70" if vertical else "FontSize=18,MarginV=28")
         )
-        cmd += ["-vf", f"subtitles=captions.srt:force_style='{style}'", *X264]
+        cmd += ["-vf", f"subtitles=captions.srt:charenc=UTF-8:force_style='{style}'", *X264]
     else:
         cmd += ["-c:v", "copy"]
     cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-shortest", "final.mp4"]
     run(cmd, cwd=work)
 
     upload_to_supabase(final, job["bucket"], job["output_video_path"], "video/mp4")
-    upload_to_supabase(srt_path, job["bucket"], job["output_srt_path"], "text/plain")
+    upload_to_supabase(srt_path, job["bucket"], job["output_srt_path"], "application/x-subrip; charset=utf-8")
     if warnings:
         print("[qartly] stitch warnings:", "; ".join(warnings))
     return {

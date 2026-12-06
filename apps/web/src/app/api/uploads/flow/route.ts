@@ -1,7 +1,7 @@
 import { getRepo } from "@/lib/db";
 import { validateFlowClip } from "@/lib/flow";
 import { HttpError, json, readJson, requireString, route } from "@/lib/http";
-import { requireBeat, requireProject } from "@/lib/services";
+import { requireOwnedBeat, requireOwnedProject } from "@/lib/entitlements";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +19,8 @@ interface FlowUploadBody {
 /** Step 1 of a Google Flow drop-in: validate metadata, hand back a direct signed upload URL. */
 export const POST = route(async (req: Request) => {
   const body = await readJson<FlowUploadBody>(req);
-  const beat = await requireBeat(requireString(body.beatId, "beatId"));
-  const project = await requireProject(beat.project_id);
+  const beat = await requireOwnedBeat(requireString(body.beatId, "beatId"));
+  const project = await requireOwnedProject(beat.project_id);
   if (beat.model_id !== "google_flow") throw new HttpError(400, "Set this beat's model to Google Flow first.");
 
   const v = validateFlowClip(

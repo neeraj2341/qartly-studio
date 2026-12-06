@@ -4,14 +4,16 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api } from "@/lib/api-client";
 import { FORMAT_INFO } from "@/lib/catalog";
+import { LANGUAGES } from "@/lib/i18n";
 import { FORMATS, type AspectRatio, type Fps, type Project, type VideoFormat } from "@/lib/types";
 
-export function NewProjectForm() {
+export function NewProjectForm({ defaultLanguage = "en" }: { defaultLanguage?: string }) {
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [format, setFormat] = useState<VideoFormat>("documentary");
   const [aspect, setAspect] = useState<AspectRatio>("16:9");
   const [fps, setFps] = useState<Fps>(24);
+  const [language, setLanguage] = useState(defaultLanguage);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,7 +29,7 @@ export function NewProjectForm() {
     setError(null);
     try {
       const { project } = await api<{ project: Project }>("/api/projects", {
-        body: { title: title || `${FORMAT_INFO[format].label} video`, format, aspect_ratio: aspect, fps },
+        body: { title: title || `${FORMAT_INFO[format].label} video`, format, aspect_ratio: aspect, fps, language },
       });
       router.push(`/studio/${project.id}`);
     } catch (err) {
@@ -74,6 +76,17 @@ export function NewProjectForm() {
             <option value={30}>30 fps</option>
           </select>
         </div>
+      </div>
+      <div>
+        <label className="label" htmlFor="np-lang">Video language</label>
+        <select id="np-lang" className="input" value={language} onChange={(e) => setLanguage(e.target.value)}>
+          {LANGUAGES.map((l) => (
+            <option key={l.code} value={l.code}>
+              {l.native} · {l.label}
+            </option>
+          ))}
+        </select>
+        <p className="mt-1 text-[11px] text-ink-400">Narration, voice and captions use this language. You can translate later.</p>
       </div>
       {error && <p className="text-sm text-rose-400">{error}</p>}
       <button className="btn-primary w-full" disabled={busy}>

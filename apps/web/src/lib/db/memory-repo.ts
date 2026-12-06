@@ -1,7 +1,7 @@
 // In-memory repo used when Supabase env vars are absent (local UI development only).
 // Data is lost on server restart; uploaded files live in the OS temp dir.
 import { randomUUID } from "node:crypto";
-import type { Beat, LedgerEntry, Project, ProjectSummary, RenderJob } from "../types";
+import type { Beat, LedgerEntry, Project, ProjectAsset, ProjectSummary, RenderJob } from "../types";
 import { projectDefaults } from "./defaults";
 import {
   NotFoundError,
@@ -9,6 +9,7 @@ import {
   type BeatPatch,
   type JobPatch,
   type NewJob,
+  type NewAsset,
   type NewLedgerEntry,
   type NewProject,
   type ProjectPatch,
@@ -20,6 +21,7 @@ interface MemState {
   beats: Map<string, Beat>;
   jobs: Map<string, RenderJob>;
   ledger: LedgerEntry[];
+  assets?: Map<string, ProjectAsset>;
 }
 
 const g = globalThis as unknown as { __qartlyMem?: MemState };
@@ -34,8 +36,13 @@ function must<T>(v: T | undefined, what: string): T {
 export class MemoryRepo implements Repo {
   readonly mode = "memory" as const;
 
-  async listProjects(): Promise<ProjectSummary[]> {
+  private get assets() {
+    return (state.assets ??= new Map());
+  }
+
+  async listProjects(accountId?: string): Promise<ProjectSummary[]> {
     return [...state.projects.values()]
+      .filter((p) => !accountId || p.account_id === accountId)
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .map((p) => {
         const beats = [...state.beats.values()].filter((b) => b.project_id === p.id);
@@ -127,6 +134,41 @@ export class MemoryRepo implements Repo {
       .filter((j) => j.project_id === projectId)
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .slice(0, limit);
+  }
+
+  async listAssets(projectId: string) {
+    return [...this.assets.values()].filter((a) => a.project_id === projectId).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+
+  async getAsset(id: string) {
+    return this.assets.get(id) ?? null;
+  }
+
+  async createAsset(asset: NewAsset) {
+    const a: ProjectAsset = { ...asset, id: randomUUID(), created_at: now() };
+    this.assets.set(a.id, a);
+    return a;
+  }
+
+  async updateAsset(id: string, patch: Partial<Pick<ProjectAsset, "kind" | "label">>) {
+    const a = { ...must(this.assets.get(id), "asset"), ...patch };
+    this.assets.set(id, a);
+    return a;
+  }
+
+  async deleteAsset(id: string) {
+    this.assets.delete(id);
+  }
+
+  async listAccountJobs(accountId: string, limit = 50) {
+    return [...state.jobs.values()]
+      .filter((j) => j.account_id === accountId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, limit);
+  }
+
+  async removeObjects(_paths: string[], _bucket: string) {
+    /* memory mode: files in the temp dir are left for the OS to clean up */
   }
 
   async addLedgerEntry(entry: NewLedgerEntry) {

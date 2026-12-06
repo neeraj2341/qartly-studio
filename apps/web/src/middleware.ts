@@ -1,12 +1,21 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 /**
- * Optional single-user gate. Set STUDIO_PASSWORD to require HTTP Basic auth
- * (any username). The Modal webhook authenticates with its own bearer secret.
+ * Single-user gate. Set STUDIO_PASSWORD to require HTTP Basic auth (any username).
+ * In production the Studio refuses every gated request while STUDIO_PASSWORD is unset,
+ * so a missing env var can never leave GPU dispatch open to the public. Local dev
+ * (NODE_ENV !== "production") stays open without a password.
+ * The Modal webhook is outside the matcher and authenticates with its own bearer secret.
  */
 export function middleware(req: NextRequest) {
   const password = process.env.STUDIO_PASSWORD;
-  if (!password) return NextResponse.next();
+  if (!password) {
+    if (process.env.NODE_ENV !== "production") return NextResponse.next();
+    return new NextResponse("Qartly Studio is locked: STUDIO_PASSWORD is not configured on this server.", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
   const header = req.headers.get("authorization") ?? "";
   if (header.startsWith("Basic ")) {
     try {

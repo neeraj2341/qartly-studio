@@ -1,9 +1,11 @@
-import { STYLE_PRESETS } from "@/lib/catalog";
+import { narrationSeconds, STYLE_PRESETS } from "@/lib/catalog";
+import { isLanguage } from "@/lib/i18n";
 import { getRepo, type BeatPatch } from "@/lib/db";
 import { HttpError, json, oneOf, readJson, route } from "@/lib/http";
 import { applyRenderMode, fitTier } from "@/lib/motion";
 import { tierSupportsModel } from "@/lib/pricing";
-import { hydrate, requireBeat, requireProject } from "@/lib/services";
+import { requireOwnedBeat, requireOwnedProject } from "@/lib/entitlements";
+import { hydrate } from "@/lib/services";
 import { usesSourceStill } from "@/lib/source-image";
 import { CAMERA_MOTIONS, GPU_TIERS, MODEL_IDS, RENDER_MODES, type Beat } from "@/lib/types";
 
@@ -13,11 +15,12 @@ type Ctx = { params: Promise<{ id: string }> };
 /** Edit a single beat (text, timing, render mode, model/GPU override, seed, lock). */
 export const PATCH = route(async (req: Request, ctx: Ctx) => {
   const { id } = await ctx.params;
-  const beat = await requireBeat(id);
+  const beat = await requireOwnedBeat(id);
   if (beat.status === "queued" || beat.status === "rendering") throw new HttpError(409, "Beat is rendering — wait for it to finish.");
-  const project = await requireProject(beat.project_id);
+  const project = await requireOwnedProject(beat.project_id);
   const body = await readJson<Partial<Beat>>(req);
   let next: Beat = { ...beat };
+  const repo = getRepo();
 
   if (body.narration !== undefined) next.narration = String(body.narration).slice(0, 4000);
   if (body.visual_prompt !== undefined) next.visual_prompt = String(body.visual_prompt).slice(0, 2000);
@@ -37,10 +40,28 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
     next.seed = s;
   }
   if (body.locked !== undefined) next.locked = Boolean(body.locked);
+  if (body.language !== undefined) {
+    if (body.language !== null && !isLanguage(body.language)) throw new HttpError(400, "Unsupported language");
+    next.language = body.language === project.language ? null : body.language;
+  }
+  // Asset tray assignment: one photo becomes the scene's image; several are combined in the
+  // browser (one frame, uploaded via /api/uploads/image) or split into sub-scenes.
+  if (body.asset_ids !== undefined) {
+    if (!Array.isArray(body.asset_ids) || body.asset_ids.length > 4) throw new HttpError(400, "Assign up to 4 photos to a scene.");
+    const tray = await repo.listAssets(project.id);
+    const picked = [...new Set(body.asset_ids.map(String))].map((aid) => tray.find((a) => a.id === aid));
+    if (picked.some((a) => !a)) throw new HttpError(400, "Photo not found in this project's tray.");
+    next.asset_ids = picked.map((a) => a!.id);
+    const trayUrls = new Set(tray.map((a) => a.url));
+    // A new selection shows its first photo until the browser uploads a combined frame.
+    if (picked.length >= 1) next.source_image_url = picked[0]!.url;
+    else if (beat.asset_ids.length || (next.source_image_url && trayUrls.has(next.source_image_url))) next.source_image_url = null;
+  }
   // Images are attached via /api/uploads/image; PATCH can only detach one.
   if (body.source_image_url !== undefined) {
     if (body.source_image_url !== null) throw new HttpError(400, "Upload images via /api/uploads/image; PATCH only accepts source_image_url: null.");
     next.source_image_url = null;
+    next.asset_ids = [];
   }
 
   const wasFlow = beat.model_id === "google_flow";
@@ -61,6 +82,16 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
     const tier = oneOf(body.gpu_tier, GPU_TIERS, "gpu_tier");
     if (!tierSupportsModel(tier, next.model_id)) throw new HttpError(400, `${tier} cannot run ${next.model_id} (insufficient VRAM or no GPU).`);
     next.gpu_tier = next.model_id === "google_flow" ? "CPU" : tier;
+  }
+
+  // Translations / edits that talk longer than the scene: stretch the scene to fit the voice.
+  let fitted = false;
+  if (body.narration !== undefined || body.language !== undefined) {
+    const need = Math.round((narrationSeconds(next.narration, next.language ?? project.language) + 0.4) * 10) / 10;
+    if (need > next.duration_sec && body.duration_sec === undefined) {
+      next.duration_sec = Math.min(120, need);
+      fitted = true;
+    }
   }
 
   const isFlow = next.model_id === "google_flow";
@@ -91,8 +122,10 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
     status: next.status,
     asset_path: next.asset_path,
     source_image_url: next.source_image_url,
+    ...(body.language !== undefined ? { language: next.language } : {}),
+    ...(body.asset_ids !== undefined || body.source_image_url === null ? { asset_ids: next.asset_ids } : {}),
   };
-  const saved = await getRepo().updateBeat(id, patch);
+  const saved = await repo.updateBeat(id, patch);
   const { beats } = await hydrate(project, [saved]);
-  return json({ beat: beats[0] });
+  return json({ beat: beats[0], fitted });
 });

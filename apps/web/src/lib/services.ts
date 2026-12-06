@@ -3,7 +3,10 @@ import { randomInt } from "node:crypto";
 import { evaluateCaps, currentMonth } from "./caps";
 import { getStylePreset, outputDims } from "./catalog";
 import { getRepo, isSupabaseConfigured, type BeatDraft } from "./db";
+import { creditsForUsd } from "./billing/catalog";
 import { BUCKET } from "./db/supabase-repo";
+import { assertCredits, chargeContextForAccount, debitJob, NO_CHARGE, refundJob, type ChargeContext } from "./entitlements";
+import { getLanguage, voiceFor } from "./i18n";
 import type { PlannedBeat } from "./gemini";
 import { HttpError } from "./http";
 import { hasBlockingIssues, lintBeats } from "./linter";
@@ -68,10 +71,11 @@ export async function hydrate(project: Project, beats: Beat[]): Promise<{ projec
 export async function loadBundle(id: string): Promise<ProjectBundle> {
   const repo = getRepo();
   const project = await requireProject(id);
-  const [beats, jobs, spend] = await Promise.all([repo.listBeats(id), repo.listJobs(id, 40), spendSnapshot(id)]);
+  const [beats, jobs, spend, assets] = await Promise.all([repo.listBeats(id), repo.listJobs(id, 40), spendSnapshot(id), repo.listAssets(id)]);
   const h = await hydrate(project, beats);
   return {
     ...h,
+    assets,
     jobs,
     spend,
     modal_configured: isModalConfigured(),
@@ -100,6 +104,8 @@ export function draftsFromPlan(planned: PlannedBeat[], project: Project): BeatDr
     error: null,
     flow_meta: null,
     source_image_url: null,
+    language: null,
+    asset_ids: [],
   }));
   return assignRenderModes(drafts, project.motion_ratio, project).map((d) =>
     d.model_id === "google_flow" ? { ...d, status: "awaiting_upload" as const } : d,
@@ -162,7 +168,7 @@ function outputExt(beat: Beat) {
  * Dispatches GPU renders for the given beats after a fresh estimate + cap check.
  * Each job reserves its estimate in the credit ledger; the webhook settles actual cost.
  */
-export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclude<JobKind, "stitch">) {
+export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclude<JobKind, "stitch">, charge: ChargeContext = NO_CHARGE) {
   const repo = getRepo();
   const renderable = beats.filter((b) => MODEL_PROFILES[effectiveModel(b)].kind !== "external" && !usesSourceStill(b));
   if (!renderable.length) throw new HttpError(400, "No GPU beats to render (Google Flow clips and uploaded stills are not rendered).");
@@ -171,6 +177,8 @@ export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclu
 
   const est = await estimateWithCaps(project, renderable);
   assertDispatchable(est);
+  const creditsFor = (beatId: string) => creditsForUsd(est.lines.find((l) => l.beat_id === beatId)?.usd ?? 0);
+  await assertCredits(charge, renderable.reduce((s, b) => s + creditsFor(b.id), 0));
   const hook = webhookUrl();
   const month = currentMonth();
   const style = (b: Beat) => getStylePreset(b.style_preset || project.style_preset);
@@ -189,7 +197,17 @@ export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclu
       gpu_tier: beat.gpu_tier,
       status: "queued",
       estimated_usd: line.usd,
+      ...(charge.accountId ? { account_id: charge.accountId } : {}),
     });
+    let charged = 0;
+    try {
+      charged = await debitJob(charge, job, creditsFor(beat.id), `Scene ${beat.index + 1} (${kind === "reroll" ? "try again" : "generate"})`);
+    } catch (err) {
+      await repo.updateJob(job.id, { status: "cancelled", error: (err as Error).message, completed_at: new Date().toISOString() });
+      if (!results.length) await repo.updateProject(project.id, { status: project.status === "rendering" ? "planned" : project.status });
+      throw err;
+    }
+    if (charged) job.credits = (await repo.updateJob(job.id, { credits: charged })).credits ?? charged;
     await repo.addLedgerEntry({ month, project_id: project.id, job_id: job.id, kind: "reserve", amount_usd: line.usd, note: `${kind} beat ${beat.index + 1} (${model} on ${beat.gpu_tier})` });
     await repo.updateBeat(beat.id, { status: "queued", error: null });
 
@@ -222,6 +240,7 @@ export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclu
       const msg = (err as Error).message;
       await repo.updateJob(job.id, { status: "failed", error: msg, completed_at: new Date().toISOString() });
       await repo.addLedgerEntry({ month, project_id: project.id, job_id: job.id, kind: "release", amount_usd: -line.usd, note: "submit failed" });
+      await refundJob(job, "Couldn't start — credits returned");
       await repo.updateBeat(beat.id, { status: "failed", error: msg });
       results.push({ beat_id: beat.id, job_id: job.id, ok: false, error: msg });
     }
@@ -229,7 +248,8 @@ export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclu
   return { estimate: est, results };
 }
 
-export async function dispatchStitch(project: Project, opts: { force?: boolean } = {}) {
+export async function dispatchStitch(project: Project, opts: { force?: boolean; charge?: ChargeContext } = {}) {
+  const charge = opts.charge ?? NO_CHARGE;
   const repo = getRepo();
   if (!isModalConfigured()) throw new HttpError(503, "Modal is not configured (set MODAL_SUBMIT_URL and MODAL_DISPATCH_TOKEN).");
   if (!isSupabaseConfigured()) throw new HttpError(503, "Supabase is required to stitch (assets live in Supabase Storage).");
@@ -254,6 +274,9 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
     perVideoCapUsd: Math.max(project.per_video_cap_usd, (spend.project_spent_usd ?? 0) + stitch.usd),
   });
   if (!caps.allowed) throw new HttpError(402, caps.reasons[0], { reasons: caps.reasons });
+  const stitchCredits = creditsForUsd(stitch.usd);
+  await assertCredits(charge, stitchCredits);
+  const hook = webhookUrl(); // fail before charging if callbacks can't reach us
 
   const urls = await repo.signUrls(beats.filter((b) => !usesSourceStill(b)).map((b) => b.asset_path!), 6 * 3600);
   const { width, height } = outputDims(project.aspect_ratio, project.resolution);
@@ -266,8 +289,18 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
     gpu_tier: "CPU",
     status: "queued",
     estimated_usd: stitch.usd,
+    ...(charge.accountId ? { account_id: charge.accountId } : {}),
   });
+  let charged = 0;
+  try {
+    charged = await debitJob(charge, job, stitchCredits, "Export video");
+  } catch (err) {
+    await repo.updateJob(job.id, { status: "cancelled", error: (err as Error).message, completed_at: new Date().toISOString() });
+    throw err;
+  }
+  if (charged) job.credits = (await repo.updateJob(job.id, { credits: charged })).credits ?? charged;
   await repo.addLedgerEntry({ month, project_id: project.id, job_id: job.id, kind: "reserve", amount_usd: stitch.usd, note: "stitch (CPU)" });
+  const lang = getLanguage(project.language);
 
   const stamp = Date.now();
   const payload: StitchPayload = {
@@ -277,10 +310,18 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
     width,
     height,
     fps: project.fps,
-    voice: project.voice,
+    voice: voiceFor(lang.code, project.voice),
     burn_captions: project.burn_captions,
-    beats: beats.map((b) =>
-      usesSourceStill(b)
+    caption_font: lang.captionFont,
+    caption_no_spaces: Boolean(lang.noSpaces),
+    beats: beats.map((b) => ({ ...stitchBeat(b), voice: voiceFor(b.language ?? lang.code, project.voice) })),
+    output_video_path: `projects/${project.id}/exports/${stamp}.mp4`,
+    output_srt_path: `projects/${project.id}/exports/${stamp}.srt`,
+    bucket: BUCKET,
+    webhook_url: hook,
+  };
+  function stitchBeat(b: Beat): Omit<StitchPayload["beats"][number], "voice"> {
+    return usesSourceStill(b)
         ? {
             index: b.index,
             duration_sec: b.duration_sec,
@@ -300,13 +341,8 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
             asset_url: urls[b.asset_path!],
             asset_kind: /\.(png|jpe?g|webp)$/i.test(b.asset_path!) ? ("image" as const) : ("video" as const),
             source: b.model_id,
-          },
-    ),
-    output_video_path: `projects/${project.id}/exports/${stamp}.mp4`,
-    output_srt_path: `projects/${project.id}/exports/${stamp}.srt`,
-    bucket: BUCKET,
-    webhook_url: webhookUrl(),
-  };
+          };
+  }
   try {
     const { call_id } = await submitToModal(payload);
     await repo.updateJob(job.id, { status: "submitted", modal_call_id: call_id });
@@ -315,6 +351,7 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
     const msg = (err as Error).message;
     await repo.updateJob(job.id, { status: "failed", error: msg, completed_at: new Date().toISOString() });
     await repo.addLedgerEntry({ month, project_id: project.id, job_id: job.id, kind: "release", amount_usd: -stitch.usd, note: "submit failed" });
+    await refundJob(job, "Export couldn't start — credits returned");
     throw err;
   }
   return { job_id: job.id, estimate: stitch, issues };
@@ -361,6 +398,7 @@ export async function handleModalWebhook(body: ModalWebhookBody) {
     amount_usd: round6(actual - job.estimated_usd),
     note: `actual $${actual.toFixed(6)} vs est $${job.estimated_usd.toFixed(6)}`,
   });
+  if (body.status === "failed") await refundJob(job, job.kind === "stitch" ? "Export failed — credits returned" : "Scene failed — credits returned");
 
   if (job.kind === "stitch") {
     if (body.status === "succeeded" && body.outputs?.video_path) {
@@ -391,7 +429,7 @@ export async function handleModalWebhook(body: ModalWebhookBody) {
   // Single-beat re-roll → only the cheap CPU stitch pass re-runs.
   if (job.kind === "reroll" && body.status === "succeeded" && allReady) {
     try {
-      await dispatchStitch(project, { force: true });
+      await dispatchStitch(project, { force: true, charge: await chargeContextForAccount(job.account_id) });
       return { ok: true, restitched: true };
     } catch (err) {
       console.error("[qartly] auto-stitch after re-roll failed:", (err as Error).message);

@@ -60,13 +60,15 @@ openssl rand -hex 32   # → MODAL_WEBHOOK_SECRET
 npm i -g supabase
 supabase login
 supabase link --project-ref YOUR_PROJECT_REF
-supabase db push            # applies supabase/migrations/001_init.sql + 002_uploads_i2v.sql
+supabase db push            # applies 001_init.sql, 002_uploads_i2v.sql, 003_accounts_billing_i18n_assets.sql
 
-# Option B — paste 001_init.sql, then 002_uploads_i2v.sql, into Dashboard → SQL Editor → Run
+# Option B — paste 001, 002, then 003 into Dashboard → SQL Editor → Run (in order)
 ```
 
 This creates `projects`, `beats` (incl. `source_image_url`), `render_jobs`, `credit_ledger`, the `monthly_spend` view, the private `qartly-renders` bucket, and the public `qartly-uploads` bucket for per-beat images (25 MB, JPG/PNG/WebP).
 RLS is enabled with no public policies. The server and workers use the service-role key, and browsers only get signed URLs.
+
+`003_accounts_billing_i18n_assets.sql` adds `accounts`, the append-only credit wallet `account_credit_transactions` (with the `account_balances` view and the atomic `qartly_debit_credits` / `qartly_grant_credits` functions), `billing_events` (webhook idempotency), `project_assets` (the photo tray), `projects.language` / `account_id`, `beats.language` / `asset_ids`, and `render_jobs.account_id` / `credits`. **Apply it before deploying this version** — the app writes these columns.
 
 ## 3. Modal workers
 
@@ -133,7 +135,7 @@ The repo includes `render.yaml` (a Blueprint):
 
 1. Push the repo to GitHub.
 2. In Render, go to **New → Blueprint**, pick the repo, and fill in the `sync: false` env vars (same keys as `.env.example`).
-3. Set `APP_BASE_URL` to the Render URL, e.g. `https://qartly-studio.onrender.com`. Set `STUDIO_PASSWORD` to protect the studio.
+3. Set `APP_BASE_URL` to the Render URL, e.g. `https://qartly-studio.onrender.com`. Set `STUDIO_PASSWORD` (required: in production the studio returns 503 until it is set).
 
 Manual alternative: create a Web Service with root dir `apps/web`, build command `npm ci && npm run build`, and start command `npm start`.
 
@@ -156,6 +158,22 @@ Every non-Flow beat card has an **Upload image** dropzone (JPG/PNG/WebP, ≤25 M
 - **AI Motion + LTX-Video:** image-to-video. The worker downloads the image into ComfyUI's input folder and runs `workflows/ltx_i2v.json` (`LTXVImgToVideo`, strength 0.8, width/height multiples of 32, 8n+1 frames). Wan 2.2 / HunyuanVideo still render text-to-video and ignore the image (the card says so).
 - **Remove image** puts the beat back on the normal Flux still or text-to-video path.
 
+## 7c. Photo tray (model + product shots)
+
+Step 1 has a **Photos** tray. Upload model, product or other shots once (stored in `qartly-uploads`, tracked in `project_assets`), then tick them on any scene:
+
+- **One photo:** it becomes the scene's image. A still costs $0 GPU; AI Motion on LTX-Video animates from it.
+- **Several photos → Combine into one frame:** the browser composes them on a canvas (model fills the frame, product sits on a clean card in the lower corner; otherwise an even split) and uploads one image. That's one still or **one** image-to-video job, never one per photo.
+- **Several photos → Split:** the scene becomes one $0 photo scene per image, with the narration divided at sentence boundaries and the length kept.
+
+## 7d. Languages
+
+Each project has a language (English, Hindi, Bengali, Marathi, Tamil, Telugu, Japanese, Chinese, Korean, Spanish, French, German, Portuguese, Arabic). It drives:
+- **Planning:** Gemini writes narration in that language (visual prompts stay English) and sizes scenes with that language's speaking pace. CJK pace is counted in characters.
+- **Voice:** the narrator is limited to matching edge-tts voices. A scene can override the language, and then it uses a voice for that language.
+- **Translate:** changing the language with existing scenes translates every narration line (`POST /api/beats/translate`) and re-times scenes. Longer translations stretch to fit the voice; shorter ones trim dead air. The stitcher also extends any scene whose voiceover runs long.
+- **Captions:** strict UTF-8 SRT (no BOM, LF line endings, uploaded as `application/x-subrip; charset=utf-8`), burned in with a Noto font for the script (the stitch image installs `fonts-noto-core` and `fonts-noto-cjk`). Japanese and Chinese cues are built from characters. **Redeploy Modal** (`modal deploy modal_app.py`) to get the fonts and per-scene voices.
+
 ## 8. YouTube monetization quality check
 
 Before export the linter flags:
@@ -165,6 +183,43 @@ Before export the linter flags:
 - unrendered beats
 
 Errors block export unless you tick *Export anyway*. The checks are written for the YPP standards taking effect **Feb 1, 2027**.
+
+## 9. Accounts, credits & payments
+
+**Sign-in.** Email one-time code via Supabase Auth, then an HMAC-signed `qartly_session` cookie. In Supabase → Authentication → Email Templates → *Magic Link*, include the code and (optionally) a link to the app:
+
+```html
+<p>Your Qartly sign-in code: <strong>{{ .Token }}</strong></p>
+<p><a href="{{ .SiteURL }}/api/auth/confirm?token_hash={{ .TokenHash }}&type=email">Or tap to sign in</a></p>
+```
+
+Set Authentication → URL Configuration → Site URL to your `APP_BASE_URL`. Local dev without Supabase accepts code `000000`.
+
+**Paywall.** With `PAYWALL_ENABLED=false` (the default) nothing changes: no sign-in, no charges. With `true`:
+- Creating, rendering, re-trying and exporting need a signed-in account.
+- Each GPU scene and each export is priced in whole credits (1 credit = US$0.004 of estimated compute, rounded up, minimum 1). Credits are debited atomically when the job is dispatched and refunded automatically if it fails or can't start.
+- Users only see their own projects. The Modal per-video and monthly caps still apply to everyone.
+- **Founder bypass:** accounts in `FOUNDER_EMAILS` (or `accounts.is_founder = true`) are never charged and see every project, so your own testing stays unblocked.
+- Turn off `STUDIO_PASSWORD` when you open the app to customers; the Basic-auth gate would block them.
+
+**Pricing.** `lib/billing/catalog.ts` holds fixed, clean price points per currency:
+
+| Item | Credits | ₹ INR | ¥ JPY | $ USD |
+|---|---|---|---|---|
+| Starter pack | 250 | 249 | 480 | 3 |
+| Creator pack | 800 | 699 | 1,480 | 9 |
+| Pro monthly | 2,500 / month | 1,499 | 2,980 | 19 |
+
+The currency is picked from the account preference, then a manual switch (cookie), then the visitor's country (CDN geo headers, then the Accept-Language region: IN → INR, JP → JPY, everything else → USD). `/pricing` has the switcher, a live estimator, real examples priced by the same engine, and a billing FAQ.
+
+**Dodo Payments** (`lib/billing/dodo.ts`, behind the `BillingAdapter` interface in `lib/billing/types.ts`; add another provider in `lib/billing/index.ts`):
+1. In Dodo, create one product per item × currency (one-time for packs, subscription for Pro) at the prices above. Put the ids in `DODO_PRODUCT_IDS`.
+2. Add a webhook endpoint `${APP_BASE_URL}/api/webhooks/billing` for `payment.*`, `subscription.*` and `refund.*`, then copy its secret to `DODO_PAYMENTS_WEBHOOK_KEY`.
+3. Set `DODO_PAYMENTS_API_KEY` and `DODO_PAYMENTS_ENVIRONMENT` (`test_mode` / `live_mode`).
+
+Checkout uses `POST /checkouts` (metadata carries `account_id` and `item_id`). The portal uses `POST /customers/{id}/customer-portal/session`. Webhooks are verified with the Standard Webhooks HMAC (`webhook-id`, `webhook-timestamp`, `webhook-signature`, 5-minute tolerance). Every event id is stored in `billing_events` first, and each grant has its own idempotency key (`pay:…`, `sub:…:{period}`), so retries and duplicate deliveries never double-credit.
+
+**Account page** (`/account`): sign-in and profile, plan, balance and status, top-up and *Manage billing* (portal), default currency, language, format and shape, usage history (wallet and jobs), and exports and media (download MP4/SRT, delete an export, delete a project and its stored files).
 
 ## API reference
 
@@ -180,3 +235,13 @@ Errors block export unless you tick *Export anyway*. The checks are written for 
 | `POST /api/uploads/flow` (+`/complete`) | clip metadata / `{beatId, path, meta}` | signed direct upload |
 | `POST /api/webhooks/modal` | `Authorization: Bearer $MODAL_WEBHOOK_SECRET` | `started` / `succeeded` / `failed` + actual cost |
 | `GET /api/ledger?projectId=` | — | spend snapshot |
+| `POST /api/beats/translate` | `{projectId, language}` | translate narration + re-time scenes |
+| `POST /api/beats/:id/split` | — | one $0 photo scene per assigned tray photo |
+| `GET/POST /api/projects/:id/assets` (+`/complete`) | image metadata / `{path, kind}` | photo tray upload |
+| `PATCH/DELETE /api/assets/:id` | `{kind?, label?}` | retag / remove (unassigns scenes, deletes file) |
+| `POST /api/auth/signin` · `/verify` · `/signout`, `GET /api/auth/confirm` | `{email}` / `{email, code}` | email OTP sessions |
+| `GET/PATCH /api/account` | `{currency?, language?, display_name?, default_format?, default_aspect?}` | summary + preferences |
+| `GET /api/account/activity` · `GET/DELETE /api/account/media` | — | usage history · exports |
+| `POST /api/billing/checkout` | `{itemId, currency, returnTo?}` | hosted checkout URL |
+| `POST /api/billing/portal` | — | customer portal URL |
+| `POST /api/webhooks/billing` | Standard Webhooks headers | idempotent credit grants |

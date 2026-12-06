@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Beat, Project, ProjectSummary, RenderJob } from "../types";
+import type { Beat, Project, ProjectAsset, ProjectSummary, RenderJob } from "../types";
 import { projectDefaults } from "./defaults";
 import {
   NotFoundError,
@@ -7,6 +7,7 @@ import {
   type BeatPatch,
   type JobPatch,
   type NewJob,
+  type NewAsset,
   type NewLedgerEntry,
   type NewProject,
   type ProjectPatch,
@@ -26,6 +27,8 @@ function toProject(r: Record<string, unknown>): Project {
     per_video_cap_usd: num(r.per_video_cap_usd, 2.5),
     fps: num(r.fps, 24) as Project["fps"],
     final_duration_sec: r.final_duration_sec == null ? null : num(r.final_duration_sec),
+    language: (r.language as string | undefined) ?? "en",
+    account_id: (r.account_id as string | null | undefined) ?? null,
     final_video_url: null,
     final_srt_url: null,
   };
@@ -40,6 +43,8 @@ function toBeat(r: Record<string, unknown>): Beat {
     motion_priority: num(r.motion_priority),
     asset_url: null,
     source_image_url: (r.source_image_url as string | null | undefined) ?? null,
+    language: (r.language as string | null | undefined) ?? null,
+    asset_ids: (r.asset_ids as string[] | null | undefined) ?? [],
   };
 }
 
@@ -49,6 +54,7 @@ function toJob(r: Record<string, unknown>): RenderJob {
     estimated_usd: num(r.estimated_usd),
     actual_usd: r.actual_usd == null ? null : num(r.actual_usd),
     gpu_seconds: r.gpu_seconds == null ? null : num(r.gpu_seconds),
+    credits: num(r.credits),
   };
 }
 
@@ -66,14 +72,10 @@ export class SupabaseRepo implements Repo {
     return res.data;
   }
 
-  async listProjects(): Promise<ProjectSummary[]> {
-    const rows = this.check(
-      await this.db
-        .from("projects")
-        .select("*, beats(duration_sec), credit_ledger(amount_usd)")
-        .order("updated_at", { ascending: false }),
-      "list projects",
-    ) as Record<string, unknown>[];
+  async listProjects(accountId?: string): Promise<ProjectSummary[]> {
+    let q = this.db.from("projects").select("*, beats(duration_sec), credit_ledger(amount_usd)");
+    if (accountId) q = q.eq("account_id", accountId);
+    const rows = this.check(await q.order("updated_at", { ascending: false }), "list projects") as Record<string, unknown>[];
     return rows.map((r) => {
       const beats = (r.beats as { duration_sec: number }[] | null) ?? [];
       const ledger = (r.credit_ledger as { amount_usd: number }[] | null) ?? [];
@@ -164,6 +166,48 @@ export class SupabaseRepo implements Repo {
       "list jobs",
     );
     return rows.map(toJob);
+  }
+
+  async listAssets(projectId: string): Promise<ProjectAsset[]> {
+    const rows = this.check(
+      await this.db.from("project_assets").select("*").eq("project_id", projectId).order("created_at", { ascending: true }),
+      "list assets",
+    );
+    return rows as ProjectAsset[];
+  }
+
+  async getAsset(id: string): Promise<ProjectAsset | null> {
+    const { data, error } = await this.db.from("project_assets").select("*").eq("id", id).maybeSingle();
+    if (error) throw new Error(`Supabase get asset: ${error.message}`);
+    return (data as ProjectAsset | null) ?? null;
+  }
+
+  async createAsset(asset: NewAsset): Promise<ProjectAsset> {
+    return this.check(await this.db.from("project_assets").insert(asset).select("*").single(), "create asset") as ProjectAsset;
+  }
+
+  async updateAsset(id: string, patch: Partial<Pick<ProjectAsset, "kind" | "label">>): Promise<ProjectAsset> {
+    return this.check(await this.db.from("project_assets").update(patch).eq("id", id).select("*").single(), "update asset") as ProjectAsset;
+  }
+
+  async deleteAsset(id: string): Promise<void> {
+    const { error } = await this.db.from("project_assets").delete().eq("id", id);
+    if (error) throw new Error(`Supabase delete asset: ${error.message}`);
+  }
+
+  async listAccountJobs(accountId: string, limit = 50): Promise<RenderJob[]> {
+    const rows = this.check(
+      await this.db.from("render_jobs").select("*").eq("account_id", accountId).order("created_at", { ascending: false }).limit(limit),
+      "account jobs",
+    );
+    return rows.map(toJob);
+  }
+
+  async removeObjects(paths: string[], bucket: string): Promise<void> {
+    const list = paths.filter(Boolean);
+    if (!list.length) return;
+    const { error } = await this.db.storage.from(bucket).remove(list);
+    if (error) console.warn(`[qartly] storage remove failed: ${error.message}`);
   }
 
   async addLedgerEntry(entry: NewLedgerEntry): Promise<void> {

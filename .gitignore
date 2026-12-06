@@ -24,3 +24,5 @@ Thumbs.db
 
 # claude local settings
 .claude/settings.local.json
+
+Details.txt

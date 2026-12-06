@@ -1,6 +1,8 @@
 import { getRepo } from "@/lib/db";
 import { HttpError, json, readJson, requireString, route } from "@/lib/http";
-import { dispatchBeats, estimateWithCaps, loadBundle, requireProject } from "@/lib/services";
+import { estimateCredits } from "@/lib/billing/catalog";
+import { chargeContext, creditQuote, quoteContext, requireOwnedProject } from "@/lib/entitlements";
+import { dispatchBeats, estimateWithCaps, loadBundle } from "@/lib/services";
 import { usesSourceStill } from "@/lib/source-image";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +22,7 @@ interface DispatchBody {
 
 export const POST = route(async (req: Request) => {
   const body = await readJson<DispatchBody>(req);
-  const project = await requireProject(requireString(body.projectId, "projectId"));
+  const project = await requireOwnedProject(requireString(body.projectId, "projectId"));
   const all = await getRepo().listBeats(project.id);
   if (!all.length) throw new HttpError(400, "Plan beats first.");
 
@@ -32,13 +34,14 @@ export const POST = route(async (req: Request) => {
 
   const estimate = await estimateWithCaps(project, targets, { includeStitch: true, allBeats: all });
   if (body.dryRun) {
-    return json({ estimate, beat_count: targets.length, flow_pending: flowPending });
+    const credits = await creditQuote(await quoteContext(), estimateCredits({ lines: estimate.lines }).total);
+    return json({ estimate, beat_count: targets.length, flow_pending: flowPending, credits });
   }
   if (!targets.length) throw new HttpError(400, "Nothing to render — all beats are ready or rendering.");
   if (typeof body.confirmedTotalUsd === "number" && estimate.gpu_usd > body.confirmedTotalUsd * 1.1 + 0.0001) {
     throw new HttpError(409, "Estimate changed since you confirmed — review the new breakdown.", { estimate });
   }
 
-  const result = await dispatchBeats(project, targets, "beat");
+  const result = await dispatchBeats(project, targets, "beat", await chargeContext());
   return json({ ...result, bundle: await loadBundle(project.id) });
 });

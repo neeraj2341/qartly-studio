@@ -1,4 +1,4 @@
-import type { Beat, LedgerEntry, Project, ProjectSummary, RenderJob } from "../types";
+import type { Beat, LedgerEntry, Project, ProjectAsset, ProjectSummary, RenderJob } from "../types";
 
 export type NewProject = Partial<Omit<Project, "id" | "created_at" | "updated_at" | "final_video_url" | "final_srt_url">> & {
   title: string;
@@ -11,11 +11,13 @@ export type NewJob = Omit<RenderJob, "id" | "created_at" | "completed_at" | "act
   Partial<Pick<RenderJob, "modal_call_id" | "error">>;
 export type JobPatch = Partial<Omit<RenderJob, "id" | "project_id" | "created_at">>;
 export type NewLedgerEntry = Omit<LedgerEntry, "id" | "created_at">;
+export type NewAsset = Omit<ProjectAsset, "id" | "created_at">;
 
 export interface Repo {
   readonly mode: "supabase" | "memory";
 
-  listProjects(): Promise<ProjectSummary[]>;
+  /** All projects, or only one account's when accountId is given. */
+  listProjects(accountId?: string): Promise<ProjectSummary[]>;
   getProject(id: string): Promise<Project | null>;
   createProject(input: NewProject): Promise<Project>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;
@@ -30,6 +32,16 @@ export interface Repo {
   getJob(id: string): Promise<RenderJob | null>;
   updateJob(id: string, patch: JobPatch): Promise<RenderJob>;
   listJobs(projectId: string, limit?: number): Promise<RenderJob[]>;
+
+  listAssets(projectId: string): Promise<ProjectAsset[]>;
+  getAsset(id: string): Promise<ProjectAsset | null>;
+  createAsset(asset: NewAsset): Promise<ProjectAsset>;
+  updateAsset(id: string, patch: Partial<Pick<ProjectAsset, "kind" | "label">>): Promise<ProjectAsset>;
+  deleteAsset(id: string): Promise<void>;
+  /** Recent jobs across an account's projects (usage history). */
+  listAccountJobs(accountId: string, limit?: number): Promise<RenderJob[]>;
+  /** Deletes objects from a storage bucket (best effort). */
+  removeObjects(paths: string[], bucket: string): Promise<void>;
 
   addLedgerEntry(entry: NewLedgerEntry): Promise<void>;
   monthlySpend(month: string): Promise<number>;

@@ -71,7 +71,8 @@ api_image = _base.add_local_python_source(*LOCAL_MODULES)
 
 # CPU image for TTS + FFmpeg stitching.
 # Pillow prepares uploaded source images (EXIF rotation, blurred fill) before the FFmpeg pan/zoom.
-stitch_image = _base.pip_install("edge-tts>=7.0.0,<8", "pillow>=10.4,<12").add_local_python_source(*LOCAL_MODULES)
+# Noto fonts cover every caption script we offer (Latin, Devanagari, Bengali, Tamil, Telugu, Arabic, CJK).
+stitch_image = _base.apt_install("fonts-noto-core", "fonts-noto-cjk").pip_install("edge-tts>=7.0.0,<8", "pillow>=10.4,<12").add_local_python_source(*LOCAL_MODULES)
 
 # Weight downloader.
 download_image = (

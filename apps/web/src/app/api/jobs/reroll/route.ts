@@ -1,7 +1,9 @@
 import { getRepo } from "@/lib/db";
 import { HttpError, json, oneOf, readJson, requireString, route } from "@/lib/http";
 import { tierSupportsModel } from "@/lib/pricing";
-import { dispatchBeats, estimateWithCaps, loadBundle, requireBeat, requireProject, rerollPatch } from "@/lib/services";
+import { estimateCredits } from "@/lib/billing/catalog";
+import { chargeContext, creditQuote, quoteContext, requireOwnedBeat, requireOwnedProject } from "@/lib/entitlements";
+import { dispatchBeats, estimateWithCaps, loadBundle, rerollPatch } from "@/lib/services";
 import { usesSourceStill } from "@/lib/source-image";
 import { GPU_TIERS, MODEL_IDS, type GpuTier, type ModelId } from "@/lib/types";
 
@@ -22,8 +24,8 @@ interface RerollBody {
  */
 export const POST = route(async (req: Request) => {
   const body = await readJson<RerollBody>(req);
-  const beat = await requireBeat(requireString(body.beatId, "beatId"));
-  const project = await requireProject(beat.project_id);
+  const beat = await requireOwnedBeat(requireString(body.beatId, "beatId"));
+  const project = await requireOwnedProject(beat.project_id);
   if (beat.status === "queued" || beat.status === "rendering") throw new HttpError(409, "Beat is already rendering.");
   if (beat.model_id === "google_flow" && (!body.model_id || body.model_id === "google_flow")) {
     throw new HttpError(400, "Google Flow beats are re-rolled by uploading a new clip.");
@@ -39,9 +41,11 @@ export const POST = route(async (req: Request) => {
   if (!tierSupportsModel(next.gpu_tier, next.model_id)) throw new HttpError(400, `${next.gpu_tier} cannot run ${next.model_id}.`);
 
   if (body.dryRun) {
-    return json({ estimate: await estimateWithCaps(project, [next]), beat: next });
+    const estimate = await estimateWithCaps(project, [next]);
+    return json({ estimate, beat: next, credits: await creditQuote(await quoteContext(), estimateCredits({ lines: estimate.lines }).total) });
   }
 
+  const charge = await chargeContext(); // sign-in check before touching the beat
   const saved = await getRepo().updateBeat(beat.id, {
     seed: next.seed,
     model_id: next.model_id,
@@ -49,6 +53,6 @@ export const POST = route(async (req: Request) => {
     gpu_tier: next.gpu_tier,
     locked: model || tier ? true : beat.locked,
   });
-  const result = await dispatchBeats(project, [saved], "reroll");
+  const result = await dispatchBeats(project, [saved], "reroll", charge);
   return json({ ...result, bundle: await loadBundle(project.id) });
 });

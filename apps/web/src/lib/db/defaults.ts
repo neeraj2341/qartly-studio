@@ -22,6 +22,8 @@ export function projectDefaults(input: NewProject): Omit<Project, "id" | "create
     style_preset: input.style_preset ?? info.defaultStyle,
     voice: input.voice ?? "en-US-AndrewNeural",
     burn_captions: input.burn_captions ?? true,
+    language: input.language ?? "en",
+    account_id: input.account_id ?? null,
     script: input.script ?? "",
     status: input.status ?? "draft",
     final_video_path: null,

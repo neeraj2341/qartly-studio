@@ -64,8 +64,26 @@ export interface Beat {
    * motion beats use it as the first frame (image-to-video).
    */
   source_image_url: string | null;
+  /** Narration language override for this beat (null → project language). */
+  language: string | null;
+  /** Asset-tray images assigned to this beat (model / product photos). */
+  asset_ids: string[];
   created_at: string;
   updated_at: string;
+}
+
+export type AssetKind = "model" | "product" | "other";
+
+export interface ProjectAsset {
+  id: string;
+  project_id: string;
+  kind: AssetKind;
+  label: string | null;
+  path: string;
+  url: string;
+  width: number | null;
+  height: number | null;
+  created_at: string;
 }
 
 export interface FlowClipMeta {
@@ -91,6 +109,10 @@ export interface Project {
   style_preset: string;
   voice: string;
   burn_captions: boolean;
+  /** Narration / script language (ISO 639-1, see lib/i18n.ts). */
+  language: string;
+  /** Owning account (null for legacy single-user projects). */
+  account_id: string | null;
   script: string;
   status: ProjectStatus;
   final_video_path: string | null;
@@ -124,6 +146,9 @@ export interface RenderJob {
   gpu_seconds: number | null;
   modal_call_id: string | null;
   error: string | null;
+  /** Account charged for this job and the credits debited (refunded on failure). */
+  account_id?: string | null;
+  credits?: number;
   created_at: string;
   completed_at: string | null;
 }
@@ -156,4 +181,5 @@ export interface ProjectBundle {
   spend: SpendSnapshot;
   modal_configured: boolean;
   storage_mode: "supabase" | "memory";
+  assets: ProjectAsset[];
 }

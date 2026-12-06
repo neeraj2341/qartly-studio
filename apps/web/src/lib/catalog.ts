@@ -1,4 +1,5 @@
 // Static catalogs: formats, style presets, voices, camera motions, output dimensions.
+import { ALL_VOICES, speechSeconds } from "./i18n";
 import type { AspectRatio, CameraMotion, Fps, MotionModelId, ResolutionTier, VideoFormat } from "./types";
 
 export interface FormatInfo {
@@ -119,18 +120,8 @@ export function getStylePreset(id: string): StylePreset {
   return STYLE_PRESETS.find((s) => s.id === id) ?? STYLE_PRESETS[0];
 }
 
-export const VOICES: { id: string; label: string }[] = [
-  { id: "en-US-AndrewNeural", label: "Andrew (US, warm male)" },
-  { id: "en-US-AvaNeural", label: "Ava (US, expressive female)" },
-  { id: "en-US-GuyNeural", label: "Guy (US, documentary male)" },
-  { id: "en-US-JennyNeural", label: "Jenny (US, friendly female)" },
-  { id: "en-GB-RyanNeural", label: "Ryan (UK male)" },
-  { id: "en-GB-SoniaNeural", label: "Sonia (UK female)" },
-  { id: "en-IN-PrabhatNeural", label: "Prabhat (India male)" },
-  { id: "en-IN-NeerjaNeural", label: "Neerja (India female)" },
-  { id: "hi-IN-MadhurNeural", label: "Madhur (Hindi male)" },
-  { id: "hi-IN-SwaraNeural", label: "Swara (Hindi female)" },
-];
+/** Every narration voice across supported languages (see lib/i18n.ts). */
+export const VOICES: { id: string; label: string; lang: string }[] = ALL_VOICES;
 
 export const CAMERA_MOTION_LABELS: Record<CameraMotion, string> = {
   zoom_in: "Zoom in",
@@ -160,6 +151,7 @@ export function wordCount(text: string): number {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
 }
 
-export function narrationSeconds(text: string): number {
-  return wordCount(text) / WORDS_PER_SECOND;
+/** Spoken seconds for narration; language-aware (CJK counts characters). */
+export function narrationSeconds(text: string, lang?: string | null): number {
+  return lang && lang !== "en" ? speechSeconds(text, lang) : wordCount(text) / WORDS_PER_SECOND;
 }

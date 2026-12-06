@@ -1,8 +1,11 @@
 import { STYLE_PRESETS, VOICES } from "@/lib/catalog";
 import { getRepo, type ProjectPatch } from "@/lib/db";
+import { BUCKET, UPLOADS_BUCKET } from "@/lib/db/supabase-repo";
 import { HttpError, json, oneOf, readJson, route } from "@/lib/http";
+import { isLanguage, voiceFor, voiceLanguage } from "@/lib/i18n";
 import { fitTier } from "@/lib/motion";
-import { loadBundle, rebalanceMotion, requireProject } from "@/lib/services";
+import { requireOwnedProject } from "@/lib/entitlements";
+import { loadBundle, rebalanceMotion } from "@/lib/services";
 import {
   ASPECT_RATIOS,
   FORMATS,
@@ -24,7 +27,7 @@ export const GET = route(async (_req: Request, ctx: Ctx) => {
 
 export const PATCH = route(async (req: Request, ctx: Ctx) => {
   const { id } = await ctx.params;
-  const current = await requireProject(id);
+  const current = await requireOwnedProject(id);
   const body = await readJson<Partial<Project>>(req);
   const patch: ProjectPatch = {};
 
@@ -57,6 +60,13 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
     }
     patch.voice = String(body.voice);
   }
+  if (body.language !== undefined) {
+    if (!isLanguage(body.language)) throw new HttpError(400, "Unsupported language");
+    patch.language = body.language;
+    // Keep narration voice in the new language unless a matching voice was chosen too.
+    const chosen = patch.voice ?? current.voice;
+    patch.voice = voiceLanguage(chosen) === body.language ? chosen : voiceFor(body.language);
+  }
   if (body.burn_captions !== undefined) patch.burn_captions = Boolean(body.burn_captions);
 
   // Keep default tiers valid for their models.
@@ -75,7 +85,15 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
 
 export const DELETE = route(async (_req: Request, ctx: Ctx) => {
   const { id } = await ctx.params;
-  await requireProject(id);
-  await getRepo().deleteProject(id);
+  const project = await requireOwnedProject(id);
+  const repo = getRepo();
+  const [beats, assets] = await Promise.all([repo.listBeats(id), repo.listAssets(id)]);
+  if (beats.some((b) => b.status === "queued" || b.status === "rendering") || project.status === "stitching") {
+    throw new HttpError(409, "This video is still rendering — wait for it to finish before deleting.");
+  }
+  await repo.deleteProject(id);
+  // Best-effort storage cleanup: renders + exports, then tray photos.
+  await repo.removeObjects([project.final_video_path, project.final_srt_path, ...beats.map((b) => b.asset_path)].filter((x): x is string => !!x), BUCKET);
+  await repo.removeObjects(assets.map((a) => a.path), UPLOADS_BUCKET);
   return json({ ok: true });
 });

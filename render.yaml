@@ -28,10 +28,31 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: MODAL_SUBMIT_URL
         sync: false
       - key: MODAL_DISPATCH_TOKEN
         sync: false
       - key: MODAL_WEBHOOK_SECRET
+        sync: false
+      # Accounts, credits & payments (see README §9). Paywall stays off until you set it to true.
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PAYWALL_ENABLED
+        value: "false"
+      - key: FOUNDER_EMAILS
+        sync: false
+      - key: SIGNUP_BONUS_CREDITS
+        value: "50"
+      - key: BILLING_PROVIDER
+        value: dodo
+      - key: DODO_PAYMENTS_API_KEY
+        sync: false
+      - key: DODO_PAYMENTS_WEBHOOK_KEY
+        sync: false
+      - key: DODO_PAYMENTS_ENVIRONMENT
+        value: test_mode
+      - key: DODO_PRODUCT_IDS
         sync: false

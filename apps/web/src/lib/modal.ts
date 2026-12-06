@@ -35,6 +35,8 @@ export interface StitchBeatPayload {
   asset_kind: "image" | "video";
   /** "upload" → asset_url is the user's source image (smooth pan/zoom + blurred fill). */
   source: string;
+  /** edge-tts voice for this beat (per-beat language); falls back to the job voice. */
+  voice?: string;
 }
 
 export interface StitchPayload {
@@ -46,6 +48,10 @@ export interface StitchPayload {
   fps: number;
   voice: string;
   burn_captions: boolean;
+  /** Caption font able to render the language's script (Noto family in the stitch image). */
+  caption_font?: string;
+  /** ja / zh captions are built from characters, not space-separated words. */
+  caption_no_spaces?: boolean;
   beats: StitchBeatPayload[];
   output_video_path: string;
   output_srt_path: string;

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
+import { HeaderNav } from "@/components/HeaderNav";
 import { PwaRegister } from "@/components/PwaRegister";
 import "./globals.css";
 
@@ -23,12 +24,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body className="min-h-dvh antialiased">
         <header className="sticky top-0 z-30 border-b border-ink-700 bg-ink-900/90 backdrop-blur">
-          <div className="mx-auto flex h-14 max-w-[1800px] items-center gap-3 px-4">
+          <div className="mx-auto flex h-14 max-w-[1800px] items-center gap-3 px-4 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
             <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
               <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-500 text-sm text-white">Q</span>
               Qartly Studio
             </Link>
-            <span className="text-xs text-ink-400 max-sm:hidden">AI video · Modal · ComfyUI</span>
+            <span className="text-xs text-ink-400 max-lg:hidden">AI video · Modal · ComfyUI</span>
+            <HeaderNav />
           </div>
         </header>
         {children}

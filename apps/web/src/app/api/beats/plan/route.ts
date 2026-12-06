@@ -1,7 +1,8 @@
 import { getRepo } from "@/lib/db";
 import { planBeats } from "@/lib/gemini";
 import { HttpError, json, readJson, requireString, route } from "@/lib/http";
-import { draftsFromPlan, loadBundle, requireProject } from "@/lib/services";
+import { requireOwnedProject } from "@/lib/entitlements";
+import { draftsFromPlan, loadBundle } from "@/lib/services";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -15,7 +16,7 @@ interface PlanBody {
 /** Script → ordered Beat[] via Gemini (structured JSON), replacing the project's timeline. */
 export const POST = route(async (req: Request) => {
   const body = await readJson<PlanBody>(req);
-  const project = await requireProject(requireString(body.projectId, "projectId"));
+  const project = await requireOwnedProject(requireString(body.projectId, "projectId"));
   const script = (body.script ?? project.script ?? "").trim();
   if (script.length < 10) throw new HttpError(400, "Script is too short to plan.");
   if (script.length > 60_000) throw new HttpError(400, "Script is too long (max 60k characters).");
