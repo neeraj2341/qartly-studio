@@ -106,7 +106,11 @@ export function AccountView() {
     return (
       <main className="mx-auto grid max-w-4xl gap-6 p-4 pb-16 md:grid-cols-[1fr_1.2fr] lg:p-6">
         <Section title="Sign in">
-          {signin === "expired" && <p className="mb-3 text-sm text-amber-300">That link expired — request a new code.</p>}
+          {signin === "expired" && (
+            <p className="mb-3 text-sm text-amber-300">That sign-in link has expired or was already used. Enter your email to get a new code.</p>
+          )}
+          {signin === "error" && <p className="mb-3 text-sm text-amber-300">Sign-in didn&apos;t complete. Request a new code below.</p>}
+          {signin === "missing" && <p className="mb-3 text-sm text-amber-300">That link was incomplete. Request a new code, or type the 6-digit code from the email.</p>}
           <SignInForm devHint={account.dev_sign_in} onSignedIn={() => void refresh()} />
         </Section>
         <div className="space-y-3 text-sm text-ink-300">

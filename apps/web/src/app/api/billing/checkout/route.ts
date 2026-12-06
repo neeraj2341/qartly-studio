@@ -1,3 +1,4 @@
+import { publicBaseUrl } from "@/lib/app-url";
 import { getBillingAdapter } from "@/lib/billing";
 import { getItem, isCurrency } from "@/lib/billing/catalog";
 import { requireViewer } from "@/lib/entitlements";
@@ -17,7 +18,7 @@ export const POST = route(async (req: Request) => {
   if (!adapter.isConfigured()) {
     throw new HttpError(503, BILLING_SETUP_MESSAGE, { code: "billing_not_configured", reason: "DODO_PAYMENTS_API_KEY or DODO_PRODUCT_IDS missing", mode: adapter.mode });
   }
-  const base = (process.env.APP_BASE_URL || new URL(req.url).origin).replace(/\/$/, "");
+  const base = publicBaseUrl(req);
   const back = typeof body.returnTo === "string" && body.returnTo.startsWith("/") && !body.returnTo.startsWith("//") ? body.returnTo : "/account";
   const sep = back.includes("?") ? "&" : "?";
   const session = await adapter.createCheckout({

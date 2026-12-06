@@ -108,16 +108,31 @@ export async function sendSignInCode(email: string, redirectTo: string): Promise
   return { dev: false };
 }
 
-/** Verifies a 6-digit code (or a magic-link token_hash). Returns the auth user. */
-export async function verifySignIn(input: { email?: string; code?: string; tokenHash?: string }): Promise<{ id: string; email: string }> {
+export type EmailLinkType = "email" | "magiclink" | "signup";
+
+/** Verifies a 6-digit code (or a magic-link / sign-up token_hash). Returns the auth user. */
+export async function verifySignIn(input: {
+  email?: string;
+  code?: string;
+  tokenHash?: string;
+  type?: EmailLinkType;
+}): Promise<{ id: string; email: string }> {
   if (devSignIn()) {
     if (!input.email || input.code !== "000000") throw new HttpError(400, "In local dev mode the code is 000000.");
     return { id: devAccountId(input.email), email: input.email };
   }
   const client = authClient();
   const { data, error } = input.tokenHash
-    ? await client.auth.verifyOtp({ token_hash: input.tokenHash, type: "email" })
+    ? await client.auth.verifyOtp({ token_hash: input.tokenHash, type: input.type ?? "email" })
     : await client.auth.verifyOtp({ email: input.email!, token: String(input.code ?? "").trim(), type: "email" });
   if (error || !data.user?.email) throw new HttpError(400, error?.message || "That code didn't work. Request a new one.");
+  return { id: data.user.id, email: data.user.email.toLowerCase() };
+}
+
+/** Validates a Supabase access token (from an implicit-flow #hash) and returns its user. */
+export async function userFromAccessToken(token: string): Promise<{ id: string; email: string }> {
+  if (!isSupabaseConfigured()) throw new HttpError(400, "Link sign-in needs Supabase.");
+  const { data, error } = await authClient().auth.getUser(token);
+  if (error || !data.user?.email) throw new HttpError(401, "That sign-in link expired — request a new code.");
   return { id: data.user.id, email: data.user.email.toLowerCase() };
 }

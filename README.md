@@ -186,14 +186,29 @@ Errors block export unless you tick *Export anyway*. The checks are written for 
 
 ## 9. Accounts, credits & payments
 
-**Sign-in.** Email one-time code via Supabase Auth, then an HMAC-signed `qartly_session` cookie. In Supabase → Authentication → Email Templates → *Magic Link*, include the code and (optionally) a link to the app:
+**Sign-in.** Email one-time code via Supabase Auth, then an HMAC-signed `qartly_session` cookie. Links in emails return to `{base}/api/auth/confirm`, where `{base}` is:
+- **Production:** `APP_BASE_URL`, else `RENDER_EXTERNAL_URL`, e.g. `https://qartly-studio.onrender.com`. Never localhost.
+- **Local dev:** the origin you're browsing, e.g. `http://localhost:3000`, even if `.env.local` still has the production `APP_BASE_URL`.
 
+Supabase → Authentication → **URL Configuration**:
+- **Site URL:** `https://qartly-studio.onrender.com`
+- **Redirect URLs:** `https://qartly-studio.onrender.com/**` and `http://localhost:3000/**`. Without them, Supabase falls back to the Site URL; the app still recovers, but the local-dev link opens production.
+
+Supabase → Authentication → **Email Templates**: show the code, and link with `{{ .RedirectTo }}`.
+
+*Magic Link*:
 ```html
-<p>Your Qartly sign-in code: <strong>{{ .Token }}</strong></p>
-<p><a href="{{ .SiteURL }}/api/auth/confirm?token_hash={{ .TokenHash }}&type=email">Or tap to sign in</a></p>
+<h2>Your Qartly sign-in code: {{ .Token }}</h2>
+<p><a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=magiclink">Or tap to sign in</a></p>
 ```
+*Confirm signup* (first sign-in of a new email): same, with `&type=signup`.
 
-Set Authentication → URL Configuration → Site URL to your `APP_BASE_URL`. Local dev without Supabase accepts code `000000`.
+How the app handles each kind of return:
+- **Link lands on the root.** If `RedirectTo` fell back to the Site URL root (`/?token_hash=…`), the middleware forwards it to `/api/auth/confirm`.
+- **Unedited templates.** The default `{{ .ConfirmationURL }}` returns `#access_token=…`. `AuthHashHandler` exchanges it via `POST /api/auth/session`, after Supabase validates it, and removes the token from the address bar.
+- **Expired or used links.** `#error_code=otp_expired` (or `?error_code=…`) shows "link expired — request a new code" on `/account`.
+
+Local dev without Supabase accepts code `000000`.
 
 **Paywall.** With `PAYWALL_ENABLED=false` (the default) nothing changes: no sign-in, no charges. With `true`:
 - Creating, rendering, re-trying and exporting need a signed-in account.
@@ -259,7 +274,7 @@ Checkout uses `POST /checkouts` (metadata carries `account_id` and `item_id`). T
 | `POST /api/beats/:id/split` | — | one $0 photo scene per assigned tray photo |
 | `GET/POST /api/projects/:id/assets` (+`/complete`) | image metadata / `{path, kind}` | photo tray upload |
 | `PATCH/DELETE /api/assets/:id` | `{kind?, label?}` | retag / remove (unassigns scenes, deletes file) |
-| `POST /api/auth/signin` · `/verify` · `/signout`, `GET /api/auth/confirm` | `{email}` / `{email, code}` | email OTP sessions |
+| `POST /api/auth/signin` · `/verify` · `/session` · `/signout`, `GET /api/auth/confirm` | `{email}` / `{email, code}` / `{access_token}` | email OTP + magic-link sessions |
 | `GET/PATCH /api/account` | `{currency?, language?, display_name?, default_format?, default_aspect?}` | summary + preferences |
 | `GET /api/account/activity` · `GET/DELETE /api/account/media` | — | usage history · exports |
 | `POST /api/billing/checkout` | `{itemId, currency, returnTo?}` | hosted checkout URL |

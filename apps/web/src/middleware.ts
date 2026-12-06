@@ -11,6 +11,13 @@ import { NextResponse, type NextRequest } from "next/server";
  * The Modal and billing webhooks are outside the matcher and authenticate with their own secrets.
  */
 export function middleware(req: NextRequest) {
+  // An email link that fell back to the Supabase Site URL (e.g. /?token_hash=…) → finish sign-in.
+  const { pathname, searchParams } = req.nextUrl;
+  if (searchParams.has("token_hash") && pathname !== "/api/auth/confirm") {
+    const to = req.nextUrl.clone();
+    to.pathname = "/api/auth/confirm";
+    return NextResponse.redirect(to, 303);
+  }
   const password = process.env.STUDIO_PASSWORD;
   if (!password) {
     if (process.env.NODE_ENV !== "production") return NextResponse.next();

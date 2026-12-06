@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
+import { AuthHashHandler } from "@/components/AuthHashHandler";
 import { HeaderNav } from "@/components/HeaderNav";
 import { PwaRegister } from "@/components/PwaRegister";
 import "./globals.css";
@@ -35,6 +36,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </header>
         {children}
         <PwaRegister />
+        <AuthHashHandler />
       </body>
     </html>
   );
