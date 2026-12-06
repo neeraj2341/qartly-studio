@@ -20,6 +20,7 @@ import {
   type PlanEstimate,
 } from "./pricing";
 import { MONTHLY_CREDIT_USD, MONTHLY_GPU_CAP_USD } from "./pricing";
+import { hasVisual, I2V_STRENGTH, usesImageToVideo, usesSourceStill } from "./source-image";
 import type { Beat, JobKind, Project, ProjectBundle, SpendSnapshot } from "./types";
 
 export const newSeed = () => randomInt(1, 2_147_483_647);
@@ -98,6 +99,7 @@ export function draftsFromPlan(planned: PlannedBeat[], project: Project): BeatDr
     motion_priority: p.motion_priority,
     error: null,
     flow_meta: null,
+    source_image_url: null,
   }));
   return assignRenderModes(drafts, project.motion_ratio, project).map((d) =>
     d.model_id === "google_flow" ? { ...d, status: "awaiting_upload" as const } : d,
@@ -115,12 +117,14 @@ export async function rebalanceMotion(project: Project): Promise<Beat[]> {
     const b = next[i];
     if (a.render_mode !== b.render_mode || a.model_id !== b.model_id || a.gpu_tier !== b.gpu_tier) {
       const renderChanged = a.render_mode !== b.render_mode || a.model_id !== b.model_id;
+      // A still with an uploaded image needs no render; leaving that mode needs one.
+      const status = usesSourceStill(b) ? ("ready" as const) : renderChanged && (a.status === "ready" || usesSourceStill(a)) ? ("draft" as const) : undefined;
       out.push(
         await repo.updateBeat(a.id, {
           render_mode: b.render_mode,
           model_id: b.model_id,
           gpu_tier: b.gpu_tier,
-          ...(renderChanged && a.status === "ready" ? { status: "draft" as const } : {}),
+          ...(status ? { status } : {}),
         }),
       );
     } else out.push(a);
@@ -160,8 +164,8 @@ function outputExt(beat: Beat) {
  */
 export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclude<JobKind, "stitch">) {
   const repo = getRepo();
-  const renderable = beats.filter((b) => MODEL_PROFILES[effectiveModel(b)].kind !== "external");
-  if (!renderable.length) throw new HttpError(400, "No GPU beats to render (Google Flow beats are uploaded, not rendered).");
+  const renderable = beats.filter((b) => MODEL_PROFILES[effectiveModel(b)].kind !== "external" && !usesSourceStill(b));
+  if (!renderable.length) throw new HttpError(400, "No GPU beats to render (Google Flow clips and uploaded stills are not rendered).");
   if (!isModalConfigured()) throw new HttpError(503, "Modal is not configured (set MODAL_SUBMIT_URL and MODAL_DISPATCH_TOKEN).");
   if (!isSupabaseConfigured()) throw new HttpError(503, "Supabase is required for GPU renders (workers upload to Supabase Storage).");
 
@@ -207,6 +211,7 @@ export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclu
         height,
         frames: frameCount(model, beat.duration_sec),
         fps: MODEL_PROFILES[model].nativeFps || project.fps,
+        ...(usesImageToVideo(beat) ? { source_image_url: beat.source_image_url!, i2v_strength: I2V_STRENGTH } : {}),
         output_path: `projects/${project.id}/beats/${beat.id}/${job.id}.${outputExt(beat)}`,
         bucket: BUCKET,
         webhook_url: hook,
@@ -232,7 +237,7 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
   if (!beats.length) throw new HttpError(400, "Project has no beats");
 
   const issues = lintBeats(beats);
-  const notReady = beats.filter((b) => b.status !== "ready" || !b.asset_path);
+  const notReady = beats.filter((b) => !hasVisual(b));
   if (notReady.length) throw new HttpError(409, `${notReady.length} beat(s) are not rendered yet`, { issues });
   if (hasBlockingIssues(issues) && !opts.force) {
     throw new HttpError(422, "Quality linter found blocking issues. Fix them or export with force.", { issues });
@@ -250,7 +255,7 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
   });
   if (!caps.allowed) throw new HttpError(402, caps.reasons[0], { reasons: caps.reasons });
 
-  const urls = await repo.signUrls(beats.map((b) => b.asset_path!), 6 * 3600);
+  const urls = await repo.signUrls(beats.filter((b) => !usesSourceStill(b)).map((b) => b.asset_path!), 6 * 3600);
   const { width, height } = outputDims(project.aspect_ratio, project.resolution);
   const month = currentMonth();
   const job = await repo.createJob({
@@ -274,16 +279,29 @@ export async function dispatchStitch(project: Project, opts: { force?: boolean }
     fps: project.fps,
     voice: project.voice,
     burn_captions: project.burn_captions,
-    beats: beats.map((b) => ({
-      index: b.index,
-      duration_sec: b.duration_sec,
-      narration: b.narration,
-      render_mode: b.render_mode,
-      camera_motion: b.camera_motion,
-      asset_url: urls[b.asset_path!],
-      asset_kind: /\.(png|jpe?g|webp)$/i.test(b.asset_path!) ? "image" : "video",
-      source: b.model_id,
-    })),
+    beats: beats.map((b) =>
+      usesSourceStill(b)
+        ? {
+            index: b.index,
+            duration_sec: b.duration_sec,
+            narration: b.narration,
+            render_mode: b.render_mode,
+            camera_motion: b.camera_motion,
+            asset_url: b.source_image_url!,
+            asset_kind: "image" as const,
+            source: "upload",
+          }
+        : {
+            index: b.index,
+            duration_sec: b.duration_sec,
+            narration: b.narration,
+            render_mode: b.render_mode,
+            camera_motion: b.camera_motion,
+            asset_url: urls[b.asset_path!],
+            asset_kind: /\.(png|jpe?g|webp)$/i.test(b.asset_path!) ? ("image" as const) : ("video" as const),
+            source: b.model_id,
+          },
+    ),
     output_video_path: `projects/${project.id}/exports/${stamp}.mp4`,
     output_srt_path: `projects/${project.id}/exports/${stamp}.srt`,
     bucket: BUCKET,
@@ -366,7 +384,7 @@ export async function handleModalWebhook(body: ModalWebhookBody) {
   }
 
   const beats = await repo.listBeats(job.project_id);
-  const allReady = beats.every((b) => b.status === "ready" && b.asset_path);
+  const allReady = beats.every((b) => hasVisual(b));
   const anyActive = beats.some((b) => b.status === "queued" || b.status === "rendering");
   const project = await requireProject(job.project_id);
 

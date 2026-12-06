@@ -45,6 +45,9 @@ def submit(payload: dict, authorization: str = Header(default="")) -> dict:
         for key in ("job_id", "prompt", "seed", "width", "height", "output_path", "bucket", "webhook_url"):
             if key not in payload:
                 raise HTTPException(status_code=400, detail=f"missing {key}")
+        src = payload.get("source_image_url")
+        if src is not None and (not isinstance(src, str) or not src.startswith("https://")):
+            raise HTTPException(status_code=400, detail="source_image_url must be an https URL")
         worker = ComfyWorker.with_options(gpu=GPU_MAP[tier])()
         call = worker.render.spawn(payload)
         return {"call_id": call.object_id}

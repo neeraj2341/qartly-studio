@@ -4,6 +4,7 @@ import { useState } from "react";
 import { formatDuration } from "@/lib/api-client";
 import { hasBlockingIssues, YPP_DEADLINE, type LintIssue } from "@/lib/linter";
 import { estimateBeats, estimateStitch, formatUsd } from "@/lib/pricing";
+import { usesSourceStill } from "@/lib/source-image";
 import type { Beat, Project, RenderJob, SpendSnapshot } from "@/lib/types";
 import { CreditMeter } from "../CreditMeter";
 
@@ -31,7 +32,9 @@ const SEVERITY_STYLE = {
 export function InspectorPanel(p: Props) {
   const [force, setForce] = useState(false);
   const total = p.beats.reduce((s, b) => s + b.duration_sec, 0);
-  const pending = p.beats.filter((b) => b.status !== "ready" && b.model_id !== "google_flow" && b.status !== "queued" && b.status !== "rendering");
+  const pending = p.beats.filter(
+    (b) => b.status !== "ready" && b.model_id !== "google_flow" && !usesSourceStill(b) && b.status !== "queued" && b.status !== "rendering",
+  );
   const ready = p.beats.filter((b) => b.status === "ready").length;
   const active = p.beats.filter((b) => b.status === "queued" || b.status === "rendering").length;
   const fullEstimate = estimateBeats(p.beats.filter((b) => b.model_id !== "google_flow"), p.project);

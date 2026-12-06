@@ -1,5 +1,6 @@
 """CPU stitch worker: edge-tts narration + word-timed SRT, FFmpeg Ken Burns on stills,
-FPS/resolution normalization for ComfyUI + Google Flow clips, audio mix, final MP4.
+smooth eased pan/zoom on user-uploaded source images, FPS/resolution normalization for
+ComfyUI + Google Flow clips, audio mix, final MP4.
 
 Runs on CPU only (billed per core-second). No region, no Sandbox, 20s scaledown.
 """
@@ -27,6 +28,10 @@ from common import (
 )
 
 KB_ZOOM = 1.15  # Ken Burns travel
+UPLOAD_ZOOM = 1.12  # gentler travel for uploaded photos (products, faces) so less gets cropped
+UPLOAD_SUPERSAMPLE = 3  # canvas = 3x output → zoompan's integer crop steps are 1/3 output px
+UPLOAD_MAX_BYTES = 30 * 1024 * 1024
+UPLOAD_ASPECT_TOLERANCE = 0.15  # beyond this the photo is letterboxed over a blurred fill
 MAX_SLOWDOWN = 1.5  # slow AI clips up to 1.5x before holding the last frame
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
 
@@ -152,6 +157,73 @@ def still_segment(image: str, out: str, motion: str, dur: float, w: int, h: int,
          "-frames:v", str(frames), "-r", str(fps), "-an", *X264, out])
 
 
+def prepare_upload_canvas(src: str, out_png: str, w: int, h: int, ss: int = UPLOAD_SUPERSAMPLE) -> None:
+    """Builds an upright RGB canvas at ss× the output size from a user photo.
+    Close aspect ratios are cover-cropped; others are fitted whole over a blurred,
+    dimmed copy of themselves so products/people are never cut off."""
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+    cw, ch = w * ss, h * ss
+    with Image.open(src) as raw:
+        im = ImageOps.exif_transpose(raw)
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            flat = Image.new("RGB", im.size, (0, 0, 0))
+            flat.paste(im, mask=im.split()[-1])
+            im = flat
+        im = im.convert("RGB")
+    ratio, want = im.width / im.height, w / h
+    if abs(ratio - want) / want <= UPLOAD_ASPECT_TOLERANCE:
+        canvas = ImageOps.fit(im, (cw, ch), Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+    else:
+        small = ImageOps.fit(im, (max(16, cw // 24), max(16, ch // 24)), Image.Resampling.BILINEAR)
+        bg = small.filter(ImageFilter.GaussianBlur(radius=3)).resize((cw, ch), Image.Resampling.BICUBIC)
+        canvas = ImageEnhance.Brightness(bg).enhance(0.55)
+        fg = ImageOps.contain(im, (cw, ch), Image.Resampling.LANCZOS)
+        canvas.paste(fg, ((cw - fg.width) // 2, (ch - fg.height) // 2))
+    canvas.save(out_png, "PNG", compress_level=1)
+
+
+def smooth_pan_zoom_filter(motion: str, w: int, h: int, fps: int, frames: int) -> str:
+    """Ease-in-out (smoothstep) pan/zoom over a supersampled canvas of exactly ss×(w×h).
+    RGB input avoids chroma-alignment rounding, so sub-pixel steps stay smooth."""
+    n = max(1, frames - 1)
+    t = f"(on/{n})"
+    e = f"({t}*{t}*(3-2*{t}))"  # smoothstep 0→1 with zero velocity at both ends
+    z = UPLOAD_ZOOM
+    cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    exprs = {
+        "zoom_in": (f"1+{z - 1:.4f}*{e}", cx, cy),
+        "zoom_out": (f"{z:.4f}-{z - 1:.4f}*{e}", cx, cy),
+        "pan_left": (f"{z:.4f}", f"(iw-iw/zoom)*(1-{e})", cy),
+        "pan_right": (f"{z:.4f}", f"(iw-iw/zoom)*{e}", cy),
+        "pan_up": (f"{z:.4f}", cx, f"(ih-ih/zoom)*(1-{e})"),
+        "pan_down": (f"{z:.4f}", cx, f"(ih-ih/zoom)*{e}"),
+        "static": ("1.0", cx, cy),
+    }
+    zexp, xexp, yexp = exprs.get(motion, exprs["zoom_in"])
+    return (
+        f"format=rgb24,zoompan=z='{zexp}':x='{xexp}':y='{yexp}':d={frames}:s={w}x{h}:fps={fps},"
+        f"setsar=1,format=yuv420p"
+    )
+
+
+def upload_still_segment(image: str, out: str, motion: str, dur: float, w: int, h: int, fps: int) -> None:
+    """Uploaded source image → smooth pan/zoom segment (same encode params as other segments)."""
+    frames = max(1, round(dur * fps))
+    canvas = os.path.splitext(image)[0] + "_canvas.png"
+    prepare_upload_canvas(image, canvas, w, h)
+    try:
+        run(["ffmpeg", "-y", "-i", canvas,
+             "-vf", smooth_pan_zoom_filter(motion, w, h, fps, frames),
+             "-frames:v", str(frames), "-r", str(fps), "-an", *X264, out])
+    finally:
+        try:
+            os.remove(canvas)
+        except OSError:
+            pass
+
+
 def clip_segment(clip: str, out: str, dur: float, w: int, h: int, fps: int) -> tuple[float, list[str]]:
     """Normalizes size/fps; slows up to 1.5x, then holds the last frame. Returns (speed factor, warnings)."""
     info = probe(clip)
@@ -250,8 +322,11 @@ def _stitch(job: dict, work: str) -> dict:
 
     for b in beats:
         i = b["index"]
-        ext = ".png" if b["asset_kind"] == "image" else ".mp4"
-        asset = download_file(b["asset_url"], os.path.join(work, f"asset_{i:04}{ext}"))
+        is_upload = b.get("source") == "upload" and b["asset_kind"] == "image"
+        ext = ".img" if is_upload else ".png" if b["asset_kind"] == "image" else ".mp4"
+        asset = download_file(
+            b["asset_url"], os.path.join(work, f"asset_{i:04}{ext}"), max_bytes=UPLOAD_MAX_BYTES if is_upload else None
+        )
 
         narration = (b.get("narration") or "").strip()
         voice_path, words, voice_dur = None, [], 0.0
@@ -262,7 +337,9 @@ def _stitch(job: dict, work: str) -> dict:
 
         seg = os.path.join(work, f"seg_{i:04}.mp4")
         bed, factor = None, 1.0
-        if b["asset_kind"] == "image":
+        if is_upload:
+            upload_still_segment(asset, seg, b.get("camera_motion", "zoom_in"), seg_dur, w, h, fps)
+        elif b["asset_kind"] == "image":
             still_segment(asset, seg, b.get("camera_motion", "zoom_in"), seg_dur, w, h, fps)
         else:
             factor, warns = clip_segment(asset, seg, seg_dur, w, h, fps)

@@ -14,6 +14,8 @@ import {
 } from "./repo";
 
 export const BUCKET = process.env.SUPABASE_STORAGE_BUCKET || "qartly-renders";
+/** Public bucket for per-beat source images. */
+export const UPLOADS_BUCKET = process.env.SUPABASE_UPLOADS_BUCKET || "qartly-uploads";
 
 const num = (v: unknown, d = 0) => (v === null || v === undefined || v === "" ? d : Number(v));
 
@@ -37,6 +39,7 @@ function toBeat(r: Record<string, unknown>): Beat {
     cost_usd: num(r.cost_usd),
     motion_priority: num(r.motion_priority),
     asset_url: null,
+    source_image_url: (r.source_image_url as string | null | undefined) ?? null,
   };
 }
 
@@ -188,9 +191,13 @@ export class SupabaseRepo implements Repo {
     return out;
   }
 
-  async createUploadUrl(path: string): Promise<{ url: string; method: "PUT" }> {
-    const { data, error } = await this.db.storage.from(BUCKET).createSignedUploadUrl(path, { upsert: true });
+  async createUploadUrl(path: string, bucket = BUCKET): Promise<{ url: string; method: "PUT" }> {
+    const { data, error } = await this.db.storage.from(bucket).createSignedUploadUrl(path, { upsert: true });
     if (error || !data) throw new Error(`Supabase upload URL: ${error?.message ?? "no data"}`);
     return { url: data.signedUrl, method: "PUT" };
+  }
+
+  publicUrl(path: string, bucket: string): string {
+    return this.db.storage.from(bucket).getPublicUrl(path).data.publicUrl;
   }
 }

@@ -147,7 +147,12 @@ export class MemoryRepo implements Repo {
     return out;
   }
 
-  async createUploadUrl(path: string) {
+  // Memory mode keeps every bucket in one local folder served by /api/media.
+  async createUploadUrl(path: string, _bucket?: string) {
     return { url: `/api/media/${path.split("/").map(encodeURIComponent).join("/")}`, method: "PUT" as const };
+  }
+
+  publicUrl(path: string, _bucket: string) {
+    return `/api/media/${path.split("/").map(encodeURIComponent).join("/")}`;
   }
 }

@@ -1,5 +1,6 @@
 // Pre-export YouTube monetization quality linter (YPP "inauthentic / repetitious content" guard).
 import { effectiveModel, MODEL_PROFILES } from "./pricing";
+import { hasVisual } from "./source-image";
 import type { Beat } from "./types";
 
 export type LintSeverity = "error" | "warning" | "info";
@@ -84,7 +85,7 @@ export function lintBeats(beats: Beat[]): LintIssue[] {
   }
 
   // 4) Unrendered beats.
-  const pending = sorted.filter((b) => b.status !== "ready" || !b.asset_path);
+  const pending = sorted.filter((b) => !hasVisual(b));
   if (pending.length) {
     issues.push({
       rule: "unrendered_beat",

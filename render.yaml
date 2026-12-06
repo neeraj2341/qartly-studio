@@ -23,6 +23,8 @@ services:
         sync: false
       - key: SUPABASE_STORAGE_BUCKET
         value: qartly-renders
+      - key: SUPABASE_UPLOADS_BUCKET
+        value: qartly-uploads
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

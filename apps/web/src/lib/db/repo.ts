@@ -37,8 +37,10 @@ export interface Repo {
 
   /** Signed GET URLs for storage paths (null-safe). */
   signUrls(paths: string[], expiresInSec?: number): Promise<Record<string, string>>;
-  /** URL the browser can PUT a file to directly. */
-  createUploadUrl(path: string): Promise<{ url: string; method: "PUT" }>;
+  /** URL the browser can PUT a file to directly (defaults to the private renders bucket). */
+  createUploadUrl(path: string, bucket?: string): Promise<{ url: string; method: "PUT" }>;
+  /** Permanent public URL for an object in a public bucket (e.g. qartly-uploads). */
+  publicUrl(path: string, bucket: string): string;
 }
 
 export class NotFoundError extends Error {

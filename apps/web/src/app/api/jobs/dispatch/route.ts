@@ -1,6 +1,7 @@
 import { getRepo } from "@/lib/db";
 import { HttpError, json, readJson, requireString, route } from "@/lib/http";
 import { dispatchBeats, estimateWithCaps, loadBundle, requireProject } from "@/lib/services";
+import { usesSourceStill } from "@/lib/source-image";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -25,7 +26,7 @@ export const POST = route(async (req: Request) => {
 
   const wanted = body.beatIds?.length ? all.filter((b) => body.beatIds!.includes(b.id)) : all;
   const targets = wanted.filter(
-    (b) => b.status !== "queued" && b.status !== "rendering" && (body.includeReady || b.status !== "ready") && b.model_id !== "google_flow",
+    (b) => b.status !== "queued" && b.status !== "rendering" && (body.includeReady || b.status !== "ready") && b.model_id !== "google_flow" && !usesSourceStill(b),
   );
   const flowPending = all.filter((b) => b.model_id === "google_flow" && !b.asset_path).map((b) => b.index + 1);
 

@@ -70,7 +70,8 @@ _base = (
 api_image = _base.add_local_python_source(*LOCAL_MODULES)
 
 # CPU image for TTS + FFmpeg stitching.
-stitch_image = _base.pip_install("edge-tts>=7.0.0,<8").add_local_python_source(*LOCAL_MODULES)
+# Pillow prepares uploaded source images (EXIF rotation, blurred fill) before the FFmpeg pan/zoom.
+stitch_image = _base.pip_install("edge-tts>=7.0.0,<8", "pillow>=10.4,<12").add_local_python_source(*LOCAL_MODULES)
 
 # Weight downloader.
 download_image = (
@@ -118,15 +119,25 @@ def upload_to_supabase(local_path: str, bucket: str, object_path: str, content_t
     return object_path
 
 
-def download_file(url: str, dest: str) -> str:
+def download_file(url: str, dest: str, max_bytes: int | None = None) -> str:
     import requests
 
     with requests.get(url, stream=True, timeout=600) as r:
         r.raise_for_status()
+        written = 0
         with open(dest, "wb") as f:
             for chunk in r.iter_content(chunk_size=1 << 20):
+                written += len(chunk)
+                if max_bytes is not None and written > max_bytes:
+                    raise ValueError(f"Download exceeds {max_bytes} bytes: {url[:120]}")
                 f.write(chunk)
     return dest
+
+
+def is_supabase_storage_url(url: str) -> bool:
+    """Only fetch user media from our own Supabase Storage (no arbitrary URLs from job payloads)."""
+    base = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    return bool(base) and url.startswith(f"{base}/storage/v1/object/")
 
 
 def report_webhook(webhook_url: str, body: dict, retries: int = 6) -> None:

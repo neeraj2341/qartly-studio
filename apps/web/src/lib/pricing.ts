@@ -1,6 +1,7 @@
 // Pre-flight cost engine. Every GPU dispatch is priced here BEFORE it is sent to Modal.
 // The same rates are mirrored in workers/modal/common.py (which reports actual cost).
 import { outputDims } from "./catalog";
+import { usesImageToVideo, usesSourceStill } from "./source-image";
 import type { AspectRatio, Beat, GpuOnlyTier, GpuTier, ModelId, Project } from "./types";
 
 /** Modal on-demand USD per second (per core-second for CPU). */
@@ -299,6 +300,18 @@ export function estimateBeats(beats: Beat[], project: Project, opts: { includeSt
       });
       blocking.push(...lineBlocking);
       continue;
+    }
+
+    if (usesSourceStill(beat)) {
+      lines.push({
+        beat_id: beat.id, index: beat.index, render_mode: beat.render_mode, model_id: model, gpu_tier: "CPU",
+        clip_sec: beat.duration_sec, gpu_seconds: 0, render_usd: 0, cold_start_usd: 0, usd: 0,
+        blocking: [], notes: ["Uploaded image — $0 GPU (pan/zoom in the CPU stitch)"],
+      });
+      continue;
+    }
+    if (beat.render_mode === "ai_motion" && beat.source_image_url) {
+      notes.push(usesImageToVideo(beat) ? "Image-to-video from the uploaded image" : `${p.label} ignores the uploaded image (image-to-video needs LTX-Video)`);
     }
 
     if (!isGpuTier(beat.gpu_tier)) {

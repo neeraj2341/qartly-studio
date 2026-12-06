@@ -16,6 +16,10 @@ export interface RenderPayload {
   height: number;
   frames: number;
   fps: number;
+  /** Public URL of the beat's uploaded image → LTXVImgToVideo (image-to-video). */
+  source_image_url?: string;
+  /** LTXVImgToVideo strength (0–1). */
+  i2v_strength?: number;
   output_path: string;
   bucket: string;
   webhook_url: string;
@@ -29,6 +33,7 @@ export interface StitchBeatPayload {
   camera_motion: string;
   asset_url: string;
   asset_kind: "image" | "video";
+  /** "upload" → asset_url is the user's source image (smooth pan/zoom + blurred fill). */
   source: string;
 }
 

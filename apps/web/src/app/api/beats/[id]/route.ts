@@ -4,6 +4,7 @@ import { HttpError, json, oneOf, readJson, route } from "@/lib/http";
 import { applyRenderMode, fitTier } from "@/lib/motion";
 import { tierSupportsModel } from "@/lib/pricing";
 import { hydrate, requireBeat, requireProject } from "@/lib/services";
+import { usesSourceStill } from "@/lib/source-image";
 import { CAMERA_MOTIONS, GPU_TIERS, MODEL_IDS, RENDER_MODES, type Beat } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -36,6 +37,11 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
     next.seed = s;
   }
   if (body.locked !== undefined) next.locked = Boolean(body.locked);
+  // Images are attached via /api/uploads/image; PATCH can only detach one.
+  if (body.source_image_url !== undefined) {
+    if (body.source_image_url !== null) throw new HttpError(400, "Upload images via /api/uploads/image; PATCH only accepts source_image_url: null.");
+    next.source_image_url = null;
+  }
 
   const wasFlow = beat.model_id === "google_flow";
   if (body.render_mode !== undefined && body.model_id === undefined) {
@@ -65,7 +71,9 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
   } else if (!isFlow && wasFlow) {
     next.status = "draft";
     next.asset_path = null;
-  } else if (renderChanged && beat.status === "ready") {
+  } else if (usesSourceStill(next)) {
+    next.status = "ready"; // the uploaded image is the still — nothing to render
+  } else if ((renderChanged || next.source_image_url !== beat.source_image_url) && (beat.status === "ready" || usesSourceStill(beat))) {
     next.status = "draft"; // keep old asset visible until re-rendered
   }
 
@@ -82,6 +90,7 @@ export const PATCH = route(async (req: Request, ctx: Ctx) => {
     gpu_tier: next.gpu_tier,
     status: next.status,
     asset_path: next.asset_path,
+    source_image_url: next.source_image_url,
   };
   const saved = await getRepo().updateBeat(id, patch);
   const { beats } = await hydrate(project, [saved]);

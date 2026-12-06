@@ -2,6 +2,7 @@ import { getRepo } from "@/lib/db";
 import { HttpError, json, oneOf, readJson, requireString, route } from "@/lib/http";
 import { tierSupportsModel } from "@/lib/pricing";
 import { dispatchBeats, estimateWithCaps, loadBundle, requireBeat, requireProject, rerollPatch } from "@/lib/services";
+import { usesSourceStill } from "@/lib/source-image";
 import { GPU_TIERS, MODEL_IDS, type GpuTier, type ModelId } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +33,9 @@ export const POST = route(async (req: Request) => {
   const tier = body.gpu_tier ? oneOf(body.gpu_tier, GPU_TIERS, "gpu_tier") : undefined;
 
   const next = rerollPatch(beat, project, { newSeed: body.newSeed, model_id: model, gpu_tier: tier });
+  if (usesSourceStill(next)) {
+    throw new HttpError(400, "This still uses your uploaded image — replace or remove the image, or switch to an LTX-Video motion re-roll.");
+  }
   if (!tierSupportsModel(next.gpu_tier, next.model_id)) throw new HttpError(400, `${next.gpu_tier} cannot run ${next.model_id}.`);
 
   if (body.dryRun) {

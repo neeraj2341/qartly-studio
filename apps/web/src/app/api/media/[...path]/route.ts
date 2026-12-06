@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 type Ctx = { params: Promise<{ path: string[] }> };
 
 const ROOT = join(tmpdir(), "qartly-media");
-const MIME: Record<string, string> = { mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", png: "image/png", jpg: "image/jpeg", srt: "text/plain; charset=utf-8" };
+const MIME: Record<string, string> = { mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", srt: "text/plain; charset=utf-8" };
 
 async function resolvePath(ctx: Ctx): Promise<string> {
   if (isSupabaseConfigured()) throw new HttpError(404, "Not found");

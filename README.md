@@ -6,8 +6,8 @@ Any length, from a 15 s Short to a 20+ minute documentary. Spend is capped per v
 ```
 apps/web/              Next.js 15 Studio (App Router, TS, Tailwind v4, PWA) → Render
 workers/modal/         Python 3.11 Modal app: ComfyUI GPU worker, CPU stitcher, weight downloader
-  workflows/*.json     ComfyUI API-format templates (flux_schnell, ltx_video, wan2_2, hunyuan_video)
-supabase/migrations/   Postgres schema + private Storage bucket `qartly-renders`
+  workflows/*.json     ComfyUI API-format templates (flux_schnell, ltx_video, ltx_i2v, wan2_2, hunyuan_video)
+supabase/migrations/   Postgres schema + private `qartly-renders` and public `qartly-uploads` buckets
 ```
 
 ## How it works
@@ -60,12 +60,12 @@ openssl rand -hex 32   # → MODAL_WEBHOOK_SECRET
 npm i -g supabase
 supabase login
 supabase link --project-ref YOUR_PROJECT_REF
-supabase db push            # applies supabase/migrations/001_init.sql
+supabase db push            # applies supabase/migrations/001_init.sql + 002_uploads_i2v.sql
 
-# Option B — paste supabase/migrations/001_init.sql into Dashboard → SQL Editor → Run
+# Option B — paste 001_init.sql, then 002_uploads_i2v.sql, into Dashboard → SQL Editor → Run
 ```
 
-This creates `projects`, `beats`, `render_jobs`, `credit_ledger`, the `monthly_spend` view, and the private `qartly-renders` bucket.
+This creates `projects`, `beats` (incl. `source_image_url`), `render_jobs`, `credit_ledger`, the `monthly_spend` view, the private `qartly-renders` bucket, and the public `qartly-uploads` bucket for per-beat images (25 MB, JPG/PNG/WebP).
 RLS is enabled with no public policies. The server and workers use the service-role key, and browsers only get signed URLs.
 
 ## 3. Modal workers
@@ -147,6 +147,14 @@ Landscape tablets and desktops get the 3-pane editor: Script · Timeline · Cost
 ## 7. Google Flow drop-ins
 
 Set a beat's model to **Google Flow (upload)**, then drop the clip on its card. The browser checks aspect ratio (must match the project), resolution (≥720p), duration, and measured frame rate. The clip uploads straight to Supabase through a signed URL and costs $0 GPU. The stitcher conforms FPS and resolution, and mixes any native clip audio under the narration at −12 dB.
+
+## 7b. Per-beat image uploads
+
+Every non-Flow beat card has an **Upload image** dropzone (JPG/PNG/WebP, ≤25 MB, ≥512 px). The browser uploads to the public `qartly-uploads` bucket through a server-minted signed URL, and the public URL is saved in `beats.source_image_url`.
+
+- **Still · Ken Burns beat:** the image *is* the still. No Flux render, $0 GPU, and the beat is ready right away. The stitcher fixes EXIF rotation, builds a 3× supersampled canvas (cover-crop, or the whole photo over a blurred fill when the aspect ratio differs by >15%), and applies an eased (smoothstep) pan/zoom along the beat's camera move.
+- **AI Motion + LTX-Video:** image-to-video. The worker downloads the image into ComfyUI's input folder and runs `workflows/ltx_i2v.json` (`LTXVImgToVideo`, strength 0.8, width/height multiples of 32, 8n+1 frames). Wan 2.2 / HunyuanVideo still render text-to-video and ignore the image (the card says so).
+- **Remove image** puts the beat back on the normal Flux still or text-to-video path.
 
 ## 8. YouTube monetization quality check
 

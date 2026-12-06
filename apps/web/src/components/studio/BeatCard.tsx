@@ -13,7 +13,9 @@ import {
   type PlanEstimate,
 } from "@/lib/pricing";
 import { CAMERA_MOTIONS, GPU_TIERS, MODEL_IDS, type Beat, type BeatStatus, type GpuTier, type ModelId, type Project } from "@/lib/types";
+import { usesImageToVideo, usesSourceStill } from "@/lib/source-image";
 import { FlowDropzone } from "./FlowDropzone";
+import { ImageDropzone } from "./ImageDropzone";
 
 const STATUS_TONE: Record<BeatStatus, string> = {
   draft: "bg-ink-700 text-ink-300",
@@ -55,6 +57,16 @@ function BeatCardImpl({ beat, project, issues, onPatch, onReplace, onRerollEstim
   const narrSec = narrationSeconds(beat.narration);
   const tooShort = narrSec + 0.3 > beat.duration_sec;
   const isMotion = beat.render_mode === "ai_motion";
+  const sourceStill = usesSourceStill(beat);
+  const i2v = usesImageToVideo(beat);
+  // An uploaded still replaces any older Flux render; a motion beat shows its clip, else the source image.
+  const preview: { url: string; video: boolean } | null = sourceStill
+    ? { url: beat.source_image_url!, video: false }
+    : beat.asset_url
+      ? { url: beat.asset_url, video: /\.(mp4|mov|webm)(\?|$)/i.test(beat.asset_path ?? "") }
+      : beat.source_image_url && !isFlow
+        ? { url: beat.source_image_url, video: false }
+        : null;
 
   const commitText = (field: "narration" | "visual_prompt", value: string) => {
     if (value !== beat[field]) void onPatch(beat.id, { [field]: value });
@@ -106,7 +118,7 @@ function BeatCardImpl({ beat, project, issues, onPatch, onReplace, onRerollEstim
         </button>
         <span className={`chip ${STATUS_TONE[beat.status]}`}>{beat.status.replace("_", " ")}</span>
         <span className="ml-auto text-xs tabular-nums text-ink-400" title="Estimated cost per render (warm container)">
-          {isFlow ? "$0 GPU" : `~${formatUsd(line.render_usd, 4)}/render`}
+          {isFlow || sourceStill ? "$0 GPU" : `~${formatUsd(line.render_usd, 4)}/render`}
           {beat.cost_usd > 0 && <span className="text-ink-300"> · last {formatUsd(beat.cost_usd, 4)}</span>}
         </span>
       </div>
@@ -242,19 +254,34 @@ function BeatCardImpl({ beat, project, issues, onPatch, onReplace, onRerollEstim
 
         <div className="space-y-2">
           <div className={`relative overflow-hidden rounded-lg bg-ink-900 ${project.aspect_ratio === "9:16" ? "mx-auto aspect-[9/16] max-h-72" : "aspect-video"}`}>
-            {beat.asset_url ? (
-              /\.(mp4|mov|webm)(\?|$)/i.test(beat.asset_path ?? "") ? (
-                <video src={beat.asset_url} className="h-full w-full object-cover" muted loop playsInline controls preload="metadata" />
+            {preview ? (
+              preview.video ? (
+                <video src={preview.url} className="h-full w-full object-cover" muted loop playsInline controls preload="metadata" />
               ) : (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={beat.asset_url} alt={`Beat ${beat.index + 1}`} className="h-full w-full object-cover" loading="lazy" />
+                <img src={preview.url} alt={`Beat ${beat.index + 1}`} className="h-full w-full object-cover" loading="lazy" />
               )
             ) : (
               <div className="grid h-full place-items-center p-2 text-center text-xs text-ink-400">
                 {busy ? "Rendering on Modal…" : isFlow ? "Awaiting Flow clip" : "Not rendered"}
               </div>
             )}
+            {beat.source_image_url && !isFlow && (
+              <span className="chip absolute left-1 top-1 bg-black/60 text-[10px] text-ink-100">
+                {sourceStill ? "📷 uploaded still" : i2v ? (beat.asset_url ? "🎞 from image" : "📷 I2V source") : "📷 unused by model"}
+              </span>
+            )}
           </div>
+
+          {!isFlow && (
+            <ImageDropzone
+              beat={beat}
+              project={project}
+              disabled={busy}
+              onUploaded={onReplace}
+              onRemove={() => onPatch(beat.id, { source_image_url: null })}
+            />
+          )}
 
           {isFlow ? (
             <FlowDropzone beat={beat} project={project} onUploaded={onReplace} />
@@ -262,7 +289,8 @@ function BeatCardImpl({ beat, project, issues, onPatch, onReplace, onRerollEstim
             <>
               <button
                 className="btn-ghost w-full"
-                disabled={busy}
+                disabled={busy || sourceStill}
+                title={sourceStill ? "This still is your uploaded image — replace it above, or switch to AI Motion" : undefined}
                 onClick={() => {
                   const open = !rerollOpen;
                   setRerollOpen(open);

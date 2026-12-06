@@ -58,6 +58,12 @@ export interface Beat {
   motion_priority: number;
   error: string | null;
   flow_meta: FlowClipMeta | null;
+  /**
+   * Optional uploaded image (public URL in the qartly-uploads bucket).
+   * Still beats use it directly (smooth pan/zoom, no Flux render); LTX-Video
+   * motion beats use it as the first frame (image-to-video).
+   */
+  source_image_url: string | null;
   created_at: string;
   updated_at: string;
 }
