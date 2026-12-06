@@ -99,6 +99,42 @@ comfy_image = (
 # ---------------------------------------------------------------------------
 
 
+UPLOAD_ASPECT_TOLERANCE = 0.15  # beyond this a photo is shown whole over a blurred fill
+
+
+def fit_photo_canvas(src: str, out_png: str, cw: int, ch: int, inset: float = 0.0) -> None:
+    """Upright RGB canvas of exactly cw x ch from a user photo.
+
+    Photos close to the target aspect are cover-cropped (tiny trim). Anything else
+    (a square product shot or a designed poster in a 9:16 video) is fitted WHOLE over a
+    blurred, dimmed copy of itself, so text and products at the edges are never cut off.
+    Used for Ken Burns stills and as the LTX image-to-video input (LTX would otherwise
+    center-crop the photo itself and clip its sides).
+
+    inset > 0 always fits the whole photo inside cw/(1+inset) x ch/(1+inset): a Ken Burns
+    zoom of up to (1+inset) then never crops it (posters with text to the edges)."""
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+    with Image.open(src) as raw:
+        im = ImageOps.exif_transpose(raw)
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA")
+            flat = Image.new("RGB", im.size, (0, 0, 0))
+            flat.paste(im, mask=im.split()[-1])
+            im = flat
+        im = im.convert("RGB")
+    ratio, want = im.width / im.height, cw / ch
+    if inset <= 0 and abs(ratio - want) / want <= UPLOAD_ASPECT_TOLERANCE:
+        canvas = ImageOps.fit(im, (cw, ch), Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+    else:
+        small = ImageOps.fit(im, (max(16, cw // 24), max(16, ch // 24)), Image.Resampling.BILINEAR)
+        bg = small.filter(ImageFilter.GaussianBlur(radius=3)).resize((cw, ch), Image.Resampling.BICUBIC)
+        canvas = ImageEnhance.Brightness(bg).enhance(0.55)
+        fg = ImageOps.contain(im, (round(cw / (1 + inset)), round(ch / (1 + inset))), Image.Resampling.LANCZOS)
+        canvas.paste(fg, ((cw - fg.width) // 2, (ch - fg.height) // 2))
+    canvas.save(out_png, "PNG", compress_level=1)
+
+
 def _supabase_headers(content_type: str | None = None) -> dict[str, str]:
     key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
     h = {"Authorization": f"Bearer {key}", "apikey": key}

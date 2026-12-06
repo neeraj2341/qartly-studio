@@ -104,7 +104,17 @@ export async function sendSignInCode(email: string, redirectTo: string): Promise
   if (devSignIn()) return { dev: true };
   if (!isSupabaseConfigured()) throw new HttpError(503, "Sign-in needs Supabase.");
   const { error } = await authClient().auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: redirectTo } });
-  if (error) throw new HttpError(error.status === 429 ? 429 : 400, error.message);
+  if (error) {
+    if (error.status === 429) throw new HttpError(429, "Too many sign-in emails — wait a minute and try again.");
+    if ((error.status ?? 500) >= 500) {
+      // Supabase couldn't hand the email to the SMTP server (credentials, sender or port in
+      // Auth → SMTP Settings). The error_id below matches Supabase → Logs → Auth.
+      const errorId = (error as { error_id?: string }).error_id ?? "";
+      console.error(`[auth] Supabase OTP email failed (${error.status} ${error.code ?? ""}) ${error.message} ${errorId}`.trim());
+      throw new HttpError(502, "We couldn't send the sign-in email right now. Please try again in a few minutes.", { code: "email_send_failed" });
+    }
+    throw new HttpError(400, error.message);
+  }
   return { dev: false };
 }
 

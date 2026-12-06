@@ -5,8 +5,14 @@ export const SOURCE_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as c
 export const SOURCE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 /** Image-to-video is wired for these motion models (ComfyUI LTXVImgToVideo). */
 export const I2V_MODELS: readonly ModelId[] = ["ltx_video"];
-/** How strongly the first frame is pinned to the uploaded image (LTXVImgToVideo strength). */
-export const I2V_STRENGTH = 0.8;
+/**
+ * How strongly the first frame is pinned to the uploaded image (LTXVImgToVideo strength).
+ * 1.0 = the node's default; lower values let LTX drift away from the photo (warping).
+ */
+export const I2V_STRENGTH = 1.0;
+/** Added to image-to-video prompts: animate the photo gently instead of reinventing it. */
+export const I2V_PROMPT_SUFFIX = "subtle natural motion, steady camera, the product keeps its exact shape, sharp focus";
+export const I2V_NEGATIVE = "morphing, warping, melting, distorted shapes, sudden zoom, camera shake, motion blur, blurry, changing text";
 
 type BeatLike = Pick<Beat, "render_mode" | "model_id" | "source_image_url">;
 

@@ -21,17 +21,22 @@ from common import (
     app,
     cost_usd,
     download_file,
+    fit_photo_canvas,
     report_webhook,
     secrets,
     stitch_image,
     upload_to_supabase,
 )
 
-KB_ZOOM = 1.15  # Ken Burns travel
-UPLOAD_ZOOM = 1.12  # gentler travel for uploaded photos (products, faces) so less gets cropped
-UPLOAD_SUPERSAMPLE = 3  # canvas = 3x output → zoompan's integer crop steps are 1/3 output px
+# Ken Burns: travel grows with the shot length but is capped, so a 3 s shot never "lunges".
+KB_RATE_PER_SEC = 0.03  # 3 % zoom (or pan room) per second…
+KB_MAX_TRAVEL = 0.12  # …up to 12 % for long shots
+SUPERSAMPLE = 3  # canvas = 3x output → zoompan's integer crop steps are 1/3 output px (no shimmer)
 UPLOAD_MAX_BYTES = 30 * 1024 * 1024
-UPLOAD_ASPECT_TOLERANCE = 0.15  # beyond this the photo is letterboxed over a blurred fill
+# Shot length follows the voice: a little air after each line, a short tail on the last one.
+LINE_TAIL_SEC = 0.25
+MAX_EXTRA_AIR_SEC = 0.6  # planned beat time beyond the speech we keep (mid-video only)
+END_TAIL_SEC = 0.45
 MAX_SLOWDOWN = 1.5  # slow AI clips up to 1.5x before holding the last frame
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
 
@@ -115,26 +120,164 @@ def srt_time(t: float) -> str:
 
 
 SENTENCE_ENDS = (".", "!", "?", ",", ";", ":", "。", "、", "！", "？", "，", "；", "：", "।", "॥", "؟", "،")
+# Words a caption line should not end on ("…batches without / preservatives").
+WEAK_ENDINGS = frozenset(
+    "a an the and or but nor so of in on at to for from by with without into onto over under about "
+    "as than your our my their his her its this that these those is are was were be will can".split()
+)
 
 
-def caption_chunks(
-    words: list[tuple[float, float, str]], offset: float, max_words: int, max_sec: float = 2.8, joiner: str = " ", max_chars: int = 0
-):
-    """Groups word timings into caption cues. CJK passes joiner="" and a character budget."""
-    chunk: list[tuple[float, float, str]] = []
+def _norm(token: str) -> str:
+    return "".join(ch for ch in token.casefold() if ch.isalnum())
 
-    def text_of(c):
-        return joiner.join(x[2].strip() if joiner == "" else x[2] for x in c)
 
+def restore_punctuation(words: list[tuple[float, float, str]], narration: str) -> list[tuple[float, float, str]]:
+    """edge-tts word boundaries carry bare words ("nimki", not "nimki,"). Re-attach each
+    word's punctuation from the narration text so captions can break at phrase ends."""
+    tokens = narration.split()
+    if not tokens or not words:
+        return words
+    out, j = [], 0
+    for start, end, text in words:
+        key = _norm(text)
+        found = None
+        for k in range(j, min(j + 4, len(tokens))):  # small look-ahead tolerates odd tokens
+            if key and _norm(tokens[k]) == key:
+                found = k
+                break
+        if found is None:
+            out.append((start, end, text))
+            continue
+        out.append((start, end, tokens[found]))
+        j = found + 1
+    return out
+
+
+def caption_cues(
+    words: list[tuple[float, float, str]],
+    max_chars: int,
+    max_words: int,
+    max_sec: float = 3.2,
+    joiner: str = " ",
+) -> list[tuple[float, float, str]]:
+    """Phrase-aware caption cues (times relative to the segment).
+
+    Breaks at punctuation first; a phrase too long for one cue is split into balanced parts
+    (5 words → 3 + 2, never 4 + 1) and a part never ends on a weak word like "without".
+    Cues are held until the next one starts (no blinking gaps)."""
+    if not words:
+        return []
+    spaced = joiner == " "
+    text_of = lambda ws: joiner.join(w[2].strip() for w in ws)  # noqa: E731
+
+    phrases, cur = [], []
     for w in words:
-        chunk.append(w)
-        ends_sentence = w[2].rstrip().endswith(SENTENCE_ENDS)
-        too_long = len(text_of(chunk)) >= max_chars if max_chars else len(chunk) >= max_words
-        if too_long or (chunk[-1][1] - chunk[0][0]) >= max_sec or ends_sentence:
-            yield offset + chunk[0][0], offset + chunk[-1][1], text_of(chunk)
-            chunk = []
-    if chunk:
-        yield offset + chunk[0][0], offset + chunk[-1][1], text_of(chunk)
+        cur.append(w)
+        if w[2].rstrip().endswith(SENTENCE_ENDS):
+            phrases.append(cur)
+            cur = []
+    if cur:
+        phrases.append(cur)
+
+    def fits(ws):
+        return len(text_of(ws)) <= max_chars and len(ws) <= max_words and ws[-1][1] - ws[0][0] <= max_sec
+
+    # Fold a tiny clause ("Yes,") into the next phrase when both fit one caption.
+    merged = []
+    for ph in phrases:
+        if merged and len(merged[-1]) <= 2 and not merged[-1][-1][2].rstrip().endswith((".", "!", "?", "。", "！", "？")) and fits(merged[-1] + ph):
+            merged[-1] = merged[-1] + ph
+        else:
+            merged.append(ph)
+
+    groups = []
+    for ph in merged:
+        if fits(ph):
+            groups.append(ph)
+            continue
+        n = max(
+            -(-len(text_of(ph)) // max_chars),
+            -(-len(ph) // max_words),
+            int(-(-(ph[-1][1] - ph[0][0]) // max_sec)),
+            2,
+        )
+        n = min(n, len(ph))
+        # Balanced cut points by character weight, then nudged off weak words.
+        total = sum(len(w[2].strip()) + 1 for w in ph)
+        cuts, acc, target = [], 0, total / n
+        for i, w in enumerate(ph[:-1]):
+            acc += len(w[2].strip()) + 1
+            if acc >= target * (len(cuts) + 1) and len(cuts) < n - 1:
+                cuts.append(i + 1)
+        if spaced:
+            fixed = []
+            for c in cuts:
+                lo = fixed[-1] + 1 if fixed else 1
+                if _norm(ph[c - 1][2]) in WEAK_ENDINGS:
+                    if c + 1 < len(ph) and _norm(ph[c][2]) not in WEAK_ENDINGS:
+                        c += 1  # "without | preservatives" → keep them together
+                    elif c - 1 >= lo:
+                        c -= 1
+                fixed.append(c)
+            cuts = sorted(set(c for c in fixed if 0 < c < len(ph)))
+        bounds = [0, *cuts, len(ph)]
+        groups += [ph[a:b] for a, b in zip(bounds, bounds[1:]) if b > a]
+
+    cues = []
+    for i, g in enumerate(groups):
+        start = g[0][0]
+        end = g[-1][1] + 0.25
+        if i + 1 < len(groups):
+            nxt = groups[i + 1][0][0]
+            end = nxt if nxt - g[-1][1] < 0.6 else min(end, nxt)
+        end = max(end, start + 0.7)
+        if i + 1 < len(groups):
+            end = min(end, groups[i + 1][0][0])
+        cues.append((start, end, text_of(g)))
+    return cues
+
+
+def ass_time(t: float) -> str:
+    cs = int(round(max(0.0, t) * 100))
+    h, cs = divmod(cs, 360_000)
+    m, cs = divmod(cs, 6000)
+    sec, cs = divmod(cs, 100)
+    return f"{h}:{m:02}:{sec:02}.{cs:02}"
+
+
+def write_ass(path: str, cues: list[tuple[float, float, str]], w: int, h: int, font: str) -> None:
+    """Burn-in captions laid out in real output pixels (PlayRes = video size).
+
+    Plain SRT + force_style is laid out on libass's default 384x288 canvas, which on a
+    vertical video mis-sizes text and lets long lines run off the right edge. Here the
+    side margins are 8 % of the width (libass wraps inside them) and vertical videos keep
+    captions 20 % up from the bottom, clear of the Shorts/Reels buttons and the subject."""
+    vertical = h > w
+    size = round(h * (0.038 if vertical else 0.052))
+    margin_lr = round(w * 0.08)
+    margin_v = round(h * (0.20 if vertical else 0.07))
+    outline = max(2, round(size * 0.09))
+    esc = lambda t: t.replace("\\", "⧵").replace("{", "(").replace("}", ")").replace("\n", " ")  # noqa: E731
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {w}",
+        f"PlayResY: {h}",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Caption,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,{outline},1,2,"
+        f"{margin_lr},{margin_lr},{margin_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    lines += [f"Dialogue: 0,{ass_time(a)},{ass_time(b)},Caption,,0,0,0,,{esc(t)}" for a, b, t in cues]
+    with open(path, "w", encoding="utf-8", newline=chr(10)) as f:
+        f.write(chr(10).join(lines) + chr(10))
 
 
 # ---------------------------------------------------------------------------
@@ -142,68 +285,25 @@ def caption_chunks(
 # ---------------------------------------------------------------------------
 
 
-def ken_burns_filter(motion: str, w: int, h: int, fps: int, frames: int) -> str:
-    n = max(1, frames - 1)
-    z = KB_ZOOM
-    cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
-    exprs = {
-        "zoom_in": (f"1+{z - 1:.3f}*on/{n}", cx, cy),
-        "zoom_out": (f"{z:.3f}-{z - 1:.3f}*on/{n}", cx, cy),
-        "pan_left": (f"{z:.3f}", f"(iw-iw/zoom)*(1-on/{n})", cy),
-        "pan_right": (f"{z:.3f}", f"(iw-iw/zoom)*on/{n}", cy),
-        "pan_up": (f"{z:.3f}", cx, f"(ih-ih/zoom)*(1-on/{n})"),
-        "pan_down": (f"{z:.3f}", cx, f"(ih-ih/zoom)*on/{n}"),
-        "static": ("1.0", cx, cy),
-    }
-    zexp, xexp, yexp = exprs.get(motion, exprs["zoom_in"])
-    # Upscale 2x first so zoompan's integer positioning doesn't jitter.
-    return (
-        f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
-        f"zoompan=z='{zexp}':x='{xexp}':y='{yexp}':d={frames}:s={w}x{h}:fps={fps},"
-        f"setsar=1,format=yuv420p"
-    )
+def kb_travel(dur: float) -> float:
+    return min(KB_MAX_TRAVEL, KB_RATE_PER_SEC * max(dur, 1.0))
 
 
-def still_segment(image: str, out: str, motion: str, dur: float, w: int, h: int, fps: int) -> None:
-    frames = max(1, round(dur * fps))
-    run(["ffmpeg", "-y", "-i", image, "-vf", ken_burns_filter(motion, w, h, fps, frames),
-         "-frames:v", str(frames), "-r", str(fps), "-an", *X264, out])
+# Uploaded photos are often designed creatives (text, logos, product edges): a pan slides a
+# zoomed window off one side, so pans become gentle zooms that keep the whole photo in frame.
+UPLOAD_SAFE_MOTION = {"pan_left": "zoom_out", "pan_up": "zoom_out", "pan_right": "zoom_in", "pan_down": "zoom_in"}
 
 
-def prepare_upload_canvas(src: str, out_png: str, w: int, h: int, ss: int = UPLOAD_SUPERSAMPLE) -> None:
-    """Builds an upright RGB canvas at ss× the output size from a user photo.
-    Close aspect ratios are cover-cropped; others are fitted whole over a blurred,
-    dimmed copy of themselves so products/people are never cut off."""
-    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+def pan_zoom_filter(motion: str, w: int, h: int, fps: int, frames: int, dur: float) -> str:
+    """Ease-in-out pan/zoom over a supersampled RGB canvas of exactly SUPERSAMPLE×(w×h).
 
-    cw, ch = w * ss, h * ss
-    with Image.open(src) as raw:
-        im = ImageOps.exif_transpose(raw)
-        if im.mode in ("RGBA", "LA", "P"):
-            im = im.convert("RGBA")
-            flat = Image.new("RGB", im.size, (0, 0, 0))
-            flat.paste(im, mask=im.split()[-1])
-            im = flat
-        im = im.convert("RGB")
-    ratio, want = im.width / im.height, w / h
-    if abs(ratio - want) / want <= UPLOAD_ASPECT_TOLERANCE:
-        canvas = ImageOps.fit(im, (cw, ch), Image.Resampling.LANCZOS, centering=(0.5, 0.45))
-    else:
-        small = ImageOps.fit(im, (max(16, cw // 24), max(16, ch // 24)), Image.Resampling.BILINEAR)
-        bg = small.filter(ImageFilter.GaussianBlur(radius=3)).resize((cw, ch), Image.Resampling.BICUBIC)
-        canvas = ImageEnhance.Brightness(bg).enhance(0.55)
-        fg = ImageOps.contain(im, (cw, ch), Image.Resampling.LANCZOS)
-        canvas.paste(fg, ((cw - fg.width) // 2, (ch - fg.height) // 2))
-    canvas.save(out_png, "PNG", compress_level=1)
-
-
-def smooth_pan_zoom_filter(motion: str, w: int, h: int, fps: int, frames: int) -> str:
-    """Ease-in-out (smoothstep) pan/zoom over a supersampled canvas of exactly ss×(w×h).
-    RGB input avoids chroma-alignment rounding, so sub-pixel steps stay smooth."""
+    smoothstep gives zero velocity at both ends, so shots neither jolt into motion nor
+    stop dead at the cut; the 3x RGB canvas keeps zoompan's integer crop steps at 1/3 px
+    (no shimmer/"warping"). Travel scales with shot length, capped at KB_MAX_TRAVEL."""
     n = max(1, frames - 1)
     t = f"(on/{n})"
-    e = f"({t}*{t}*(3-2*{t}))"  # smoothstep 0→1 with zero velocity at both ends
-    z = UPLOAD_ZOOM
+    e = f"({t}*{t}*(3-2*{t}))"
+    z = 1 + kb_travel(dur)
     cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
     exprs = {
         "zoom_in": (f"1+{z - 1:.4f}*{e}", cx, cy),
@@ -221,14 +321,16 @@ def smooth_pan_zoom_filter(motion: str, w: int, h: int, fps: int, frames: int) -
     )
 
 
-def upload_still_segment(image: str, out: str, motion: str, dur: float, w: int, h: int, fps: int) -> None:
-    """Uploaded source image → smooth pan/zoom segment (same encode params as other segments)."""
+def still_segment(image: str, out: str, motion: str, dur: float, w: int, h: int, fps: int, upload: bool = False) -> None:
+    """Any still → eased pan/zoom segment. Generated stills are cover-framed; uploaded photos
+    are inset by the zoom travel (whole photo visible in every frame) and never panned."""
     frames = max(1, round(dur * fps))
     canvas = os.path.splitext(image)[0] + "_canvas.png"
-    prepare_upload_canvas(image, canvas, w, h)
+    if upload:
+        motion = UPLOAD_SAFE_MOTION.get(motion, motion)
+    fit_photo_canvas(image, canvas, w * SUPERSAMPLE, h * SUPERSAMPLE, inset=kb_travel(dur) if upload else 0.0)
     try:
-        run(["ffmpeg", "-y", "-i", canvas,
-             "-vf", smooth_pan_zoom_filter(motion, w, h, fps, frames),
+        run(["ffmpeg", "-y", "-i", canvas, "-vf", pan_zoom_filter(motion, w, h, fps, frames, dur),
              "-frames:v", str(frames), "-r", str(fps), "-an", *X264, out])
     finally:
         try:
@@ -247,7 +349,7 @@ def clip_segment(clip: str, out: str, dur: float, w: int, h: int, fps: int) -> t
     factor = min(MAX_SLOWDOWN, max(1.0, dur / src))
     hold = max(0.0, dur - src * factor)
     vf = (
-        f"setpts={factor:.4f}*PTS,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+        f"setpts={factor:.4f}*PTS,scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},"
         f"fps={fps},setsar=1,format=yuv420p"
     )
     if hold > 0.01:
@@ -330,14 +432,15 @@ def _stitch(job: dict, work: str) -> dict:
     w, h, fps = int(job["width"]), int(job["height"]), int(job["fps"])
     vertical = h > w
     beats = sorted(job["beats"], key=lambda b: b["index"])
-    video_list, audio_list, srt_entries, warnings = [], [], [], []
+    video_list, audio_list, cues, warnings = [], [], [], []
     cursor = 0.0
     # Languages without spaces between words (ja, zh) build captions from characters.
     no_spaces = bool(job.get("caption_no_spaces"))
     caption_font = str(job.get("caption_font") or "Noto Sans").replace("'", "").replace(",", "")
 
-    for b in beats:
+    for pos, b in enumerate(beats):
         i = b["index"]
+        is_last = pos == len(beats) - 1
         is_upload = b.get("source") == "upload" and b["asset_kind"] == "image"
         ext = ".img" if is_upload else ".png" if b["asset_kind"] == "image" else ".mp4"
         asset = download_file(
@@ -349,14 +452,25 @@ def _stitch(job: dict, work: str) -> dict:
         if narration:
             voice_path = os.path.join(work, f"voice_{i:04}.mp3")
             words, voice_dur = tts(narration, b.get("voice") or job["voice"], voice_path)
-        seg_dur = max(float(b["duration_sec"]), voice_dur + 0.35)
+            if not no_spaces:
+                words = restore_punctuation(words, narration)
+        planned = float(b["duration_sec"])
+        if narration:
+            # Follow the voice, not the planner's estimate: end each shot a beat after the
+            # last word (dead air at the end of the video was the planner's padding).
+            speech_end = max((w_[1] for w_ in words), default=voice_dur) or voice_dur
+            if is_last:
+                seg_dur = speech_end + END_TAIL_SEC
+            else:
+                seg_dur = speech_end + LINE_TAIL_SEC + min(MAX_EXTRA_AIR_SEC, max(0.0, planned - speech_end - LINE_TAIL_SEC))
+            seg_dur = round(max(1.0, seg_dur), 3)
+        else:
+            seg_dur = max(1.0, planned)
 
         seg = os.path.join(work, f"seg_{i:04}.mp4")
         bed, factor = None, 1.0
-        if is_upload:
-            upload_still_segment(asset, seg, b.get("camera_motion", "zoom_in"), seg_dur, w, h, fps)
-        elif b["asset_kind"] == "image":
-            still_segment(asset, seg, b.get("camera_motion", "zoom_in"), seg_dur, w, h, fps)
+        if is_upload or b["asset_kind"] == "image":
+            still_segment(asset, seg, b.get("camera_motion", "zoom_in"), seg_dur, w, h, fps, upload=is_upload)
         else:
             factor, warns = clip_segment(asset, seg, seg_dur, w, h, fps)
             warnings += [f"beat {i + 1}: {x}" for x in warns]
@@ -367,14 +481,14 @@ def _stitch(job: dict, work: str) -> dict:
 
         video_list.append(seg)
         audio_list.append(wav)
-        for start, end, text in caption_chunks(
+        for start, end, text in caption_cues(
             words,
-            cursor,
-            max_words=4 if vertical else 7,
+            max_chars=(14 if vertical else 22) if no_spaces else (26 if vertical else 42),
+            max_words=6 if vertical else 9,
             joiner="" if no_spaces else " ",
-            max_chars=(12 if vertical else 22) if no_spaces else 0,
         ):
-            srt_entries.append((start, min(end, cursor + seg_dur), text))
+            if start < seg_dur:
+                cues.append((cursor + start, cursor + min(end, seg_dur), text))
         cursor += seg_dur
 
     # Concat (identical encode params → stream copy).
@@ -390,20 +504,20 @@ def _stitch(job: dict, work: str) -> dict:
     srt_path = os.path.join(work, "captions.srt")
     # Strict UTF-8 (no BOM), LF line endings: what YouTube and every player expect.
     with open(srt_path, "w", encoding="utf-8", newline=chr(10)) as f:
-        for n, (s, e, text) in enumerate(srt_entries, 1):
-            f.write(f"{n}\n{srt_time(s)} --> {srt_time(max(e, s + 0.3))}\n{text}\n\n")
+        for n, (s_, e_, text) in enumerate(cues, 1):
+            f.write(f"{n}\n{srt_time(s_)} --> {srt_time(max(e_, s_ + 0.3))}\n{text}\n\n")
 
+    total = cursor
     final = os.path.join(work, "final.mp4")
     cmd = ["ffmpeg", "-y", "-i", "video.mp4", "-i", "audio.wav", "-map", "0:v", "-map", "1:a"]
-    if job.get("burn_captions") and srt_entries:
-        style = (
-            f"FontName={caption_font},Bold=1,Outline=2,Shadow=0,BorderStyle=1,Alignment=2,"
-            + ("FontSize=13,MarginV=70" if vertical else "FontSize=18,MarginV=28")
-        )
-        cmd += ["-vf", f"subtitles=captions.srt:charenc=UTF-8:force_style='{style}'", *X264]
+    if job.get("burn_captions") and cues:
+        write_ass(os.path.join(work, "captions.ass"), cues, w, h, caption_font)
+        cmd += ["-vf", "subtitles=captions.ass:charenc=UTF-8", *X264]
     else:
         cmd += ["-c:v", "copy"]
-    cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-shortest", "final.mp4"]
+    # Short audio fade so the last word never clicks off; hard stop at the summed shot length.
+    cmd += ["-af", f"afade=t=out:st={max(0.0, total - 0.2):.3f}:d=0.2", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-t", f"{total:.3f}", "-movflags", "+faststart", "final.mp4"]
     run(cmd, cwd=work)
 
     upload_to_supabase(final, job["bucket"], job["output_video_path"], "video/mp4")

@@ -95,7 +95,9 @@ export const MODEL_PROFILES: Record<ModelId, ModelProfile> = {
     refSecPerOutputSec: 3,
     refSecPerMegapixel: 0,
     loadSec: 20,
-    maxClipSec: 10,
+    // LTX 2B holds shape for ~4 s; longer clips melt/zoom/blur in the back half (seen at 3–5 s
+    // of a 5.7 s clip). The stitcher slows a clip up to 1.5x, so 4 s still covers 6 s beats.
+    maxClipSec: 4,
     nativeFps: 24,
     frameMultiple: 8,
     nativeDims16x9: [1280, 704],

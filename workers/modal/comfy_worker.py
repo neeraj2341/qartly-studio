@@ -27,6 +27,7 @@ from pathlib import Path
 import modal
 
 from common import (
+    fit_photo_canvas,
     GPU_RATES,
     MODELS_DIR,
     SCALEDOWN_WINDOW,
@@ -164,25 +165,17 @@ def load_workflow(workflow_id: str, job: dict, input_image: str | None = None) -
     return inject(copy.deepcopy(template), typed)  # type: ignore[return-value]
 
 
-def prepare_input_image(url: str, job_id: str) -> str:
-    """Downloads the beat's source image into ComfyUI's input dir as an upright RGB PNG.
-    Returns the filename for LoadImage (LTXVImgToVideo does the resize/center-crop)."""
-    from PIL import Image, ImageOps
-
+def prepare_input_image(url: str, job_id: str, width: int, height: int) -> str:
+    """Downloads the beat's source image into ComfyUI's input dir, already framed for the
+    clip (width x height): fitted whole when its aspect differs, so LTXVImgToVideo's own
+    center-crop has nothing left to cut. Returns the filename for LoadImage."""
     if not is_supabase_storage_url(url):
         raise ValueError("source_image_url must point at this project's Supabase Storage")
     raw = os.path.join(INPUT_DIR, f"qartly_{job_id}.src")
     name = f"qartly_{job_id}.png"
     download_file(url, raw, max_bytes=MAX_SOURCE_IMAGE_BYTES)
     try:
-        with Image.open(raw) as im:
-            im = ImageOps.exif_transpose(im)
-            if im.mode in ("RGBA", "LA", "P"):
-                im = im.convert("RGBA")
-                bg = Image.new("RGB", im.size, (0, 0, 0))
-                bg.paste(im, mask=im.split()[-1])
-                im = bg
-            im.convert("RGB").save(os.path.join(INPUT_DIR, name), "PNG")
+        fit_photo_canvas(raw, os.path.join(INPUT_DIR, name), width, height)
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"source image could not be decoded: {e}") from e
     finally:
@@ -296,7 +289,10 @@ class ComfyWorker:
         try:
             workflow_id = workflow_for(job)
             if workflow_id != job["model_id"]:
-                input_image = prepare_input_image(job["source_image_url"], job["job_id"])
+                input_image = prepare_input_image(
+                    job["source_image_url"], job["job_id"],
+                    aligned_dim(workflow_id, int(job["width"])), aligned_dim(workflow_id, int(job["height"])),
+                )
             workflow = load_workflow(workflow_id, job, input_image)
             files = self._run_workflow(workflow)
             want_video = job["output_path"].endswith(".mp4")

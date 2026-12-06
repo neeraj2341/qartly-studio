@@ -23,7 +23,7 @@ import {
   type PlanEstimate,
 } from "./pricing";
 import { MONTHLY_CREDIT_USD, MONTHLY_GPU_CAP_USD } from "./pricing";
-import { hasVisual, I2V_STRENGTH, usesImageToVideo, usesSourceStill } from "./source-image";
+import { hasVisual, I2V_NEGATIVE, I2V_PROMPT_SUFFIX, I2V_STRENGTH, usesImageToVideo, usesSourceStill } from "./source-image";
 import type { Beat, JobKind, Project, ProjectBundle, SpendSnapshot } from "./types";
 
 export const newSeed = () => randomInt(1, 2_147_483_647);
@@ -222,8 +222,10 @@ export async function dispatchBeats(project: Project, beats: Beat[], kind: Exclu
         beat_id: beat.id,
         model_id: model,
         gpu_tier: beat.gpu_tier,
-        prompt: `${beat.visual_prompt.trim()}, ${p.suffix}`,
-        negative_prompt: p.negative,
+        prompt: usesImageToVideo(beat)
+          ? `${beat.visual_prompt.trim()}, ${I2V_PROMPT_SUFFIX}, ${p.suffix}`
+          : `${beat.visual_prompt.trim()}, ${p.suffix}`,
+        negative_prompt: usesImageToVideo(beat) ? `${p.negative}, ${I2V_NEGATIVE}` : p.negative,
         seed: beat.seed,
         width,
         height,
