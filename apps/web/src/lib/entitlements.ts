@@ -11,7 +11,9 @@ import type { Beat, Project, RenderJob } from "./types";
  *  PAYWALL_ENABLED=true   → generation/export routes need a signed-in account with credits.
  *  (unset / false)        → original single-user behaviour; nothing is charged.
  *  FOUNDER_EMAILS=a@x,b@y → these accounts (and accounts.is_founder) never pay — for your
- *                            own testing. Modal spend caps still apply to everyone.
+ *                            own testing. Evaluated on every request (removing an email
+ *                            revokes it); is_founder is only ever set by hand in SQL.
+ *                            Modal spend caps still apply to everyone.
  */
 
 export function paywallEnabled(): boolean {
@@ -32,15 +34,13 @@ export function isFounder(account: Pick<Account, "email" | "is_founder"> | null 
 
 const signupBonus = () => Math.max(0, Math.floor(Number(process.env.SIGNUP_BONUS_CREDITS ?? 50) || 0));
 
-/** Creates the account on first sign-in (signup bonus, founder flag). */
+/** Creates the account on first sign-in (signup bonus). Idempotent. */
 export async function ensureAccount(id: string, email: string): Promise<Account> {
   const store = getAccountStore();
-  let { account, created } = await store.upsertAccount(id, email);
+  const { account, created } = await store.upsertAccount(id, email);
   if (created && signupBonus() > 0) {
     await store.grant(id, signupBonus(), "signup_bonus", `signup:${id}`, { note: "Welcome credits" });
   }
-  const founder = founderEmails().includes(email.toLowerCase());
-  if (founder && !account.is_founder) account = await store.updateAccount(id, { is_founder: true });
   return account;
 }
 
@@ -53,9 +53,18 @@ export interface Viewer {
 export async function getViewer(): Promise<Viewer> {
   const session = await getSession();
   if (!session) return { session: null, account: null, founder: false };
-  const store = getAccountStore();
-  const account = (await store.getAccount(session.sub)) ?? (await ensureAccount(session.sub, session.email));
-  return { session, account, founder: isFounder(account) };
+  try {
+    const store = getAccountStore();
+    const account = (await store.getAccount(session.sub)) ?? (await ensureAccount(session.sub, session.email));
+    return { session, account, founder: isFounder(account) };
+  } catch (err) {
+    // With the paywall on, accounts are required: surface the failure.
+    if (paywallEnabled()) throw err;
+    // Paywall off: an accounts-store problem (e.g. migration 003 not applied yet) must never
+    // break the original single-user flows — continue as an anonymous viewer.
+    console.warn("[qartly] account lookup failed (paywall off, continuing):", (err as Error).message);
+    return { session, account: null, founder: false };
+  }
 }
 
 export async function requireViewer(): Promise<Viewer & { session: Session; account: Account }> {

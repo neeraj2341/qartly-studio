@@ -55,6 +55,8 @@ export interface AccountStore {
   updateAccount(id: string, patch: AccountPatch): Promise<Account>;
   balance(accountId: string): Promise<number>;
   transactions(accountId: string, limit?: number): Promise<CreditTxn[]>;
+  /** The wallet entry written with this idempotency key (e.g. the purchase a refund reverses). */
+  findTxnByKey(key: string): Promise<CreditTxn | null>;
   /** Atomic + idempotent. Throws InsufficientCreditsError. Returns the new balance. */
   debit(accountId: string, amount: number, key: string, ref?: { projectId?: string | null; jobId?: string | null; note?: string }): Promise<number>;
   /** Idempotent by key. Returns true when credits were added now. */
@@ -123,6 +125,12 @@ class SupabaseAccountStore implements AccountStore {
       "transactions",
     );
     return rows as CreditTxn[];
+  }
+
+  async findTxnByKey(key: string) {
+    const { data, error } = await this.db.from("account_credit_transactions").select("*").eq("idempotency_key", key).maybeSingle();
+    if (error) throw new Error(`Supabase find txn: ${error.message}`);
+    return (data as CreditTxn | null) ?? null;
   }
 
   async debit(accountId: string, amount: number, key: string, ref: { projectId?: string | null; jobId?: string | null; note?: string } = {}) {
@@ -222,6 +230,9 @@ class MemoryAccountStore implements AccountStore {
   }
   async transactions(accountId: string, limit = 50) {
     return mem.txns.filter((t) => t.account_id === accountId).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, limit);
+  }
+  async findTxnByKey(key: string) {
+    return mem.txns.find((t) => t.idempotency_key === key) ?? null;
   }
   private push(accountId: string, delta: number, reason: CreditReason, key: string, ref: { projectId?: string | null; jobId?: string | null; note?: string }) {
     mem.txns.push({ id: randomUUID(), account_id: accountId, delta, reason, project_id: ref.projectId ?? null, job_id: ref.jobId ?? null, idempotency_key: key, note: ref.note ?? null, created_at: now() });

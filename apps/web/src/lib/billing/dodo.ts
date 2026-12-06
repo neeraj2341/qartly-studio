@@ -62,15 +62,21 @@ function verifySignature(rawBody: string, headers: Headers): string {
   if (!Number.isFinite(tsNum) || Math.abs(Date.now() / 1000 - tsNum) > TOLERANCE_SEC) {
     throw new WebhookSignatureError("Webhook timestamp outside tolerance");
   }
-  const key = secret.startsWith("whsec_") ? Buffer.from(secret.slice(6), "base64") : Buffer.from(secret, "utf8");
-  const expected = createHmac("sha256", key).update(`${id}.${ts}.${rawBody}`).digest();
+  // Standard Webhooks: the key is the base64 part after "whsec_". A bare secret is tried both
+  // base64-decoded (spec) and as raw text (some dashboards show it undecorated).
+  const keys = secret.startsWith("whsec_")
+    ? [Buffer.from(secret.slice(6), "base64")]
+    : [Buffer.from(secret, "base64"), Buffer.from(secret, "utf8")];
+  const signed = `${id}.${ts}.${rawBody}`;
+  const expected = keys.filter((k) => k.length > 0).map((k) => createHmac("sha256", k).update(signed).digest());
   const ok = sigHeader
-    .split(" ")
+    .trim()
+    .split(/\s+/)
     .map((part) => part.split(","))
     .some(([version, sig]) => {
       if (version !== "v1" || !sig) return false;
       const got = Buffer.from(sig, "base64");
-      return got.length === expected.length && timingSafeEqual(got, expected);
+      return expected.some((want) => got.length === want.length && timingSafeEqual(got, want));
     });
   if (!ok) throw new WebhookSignatureError("Invalid webhook signature");
   return id;
@@ -81,14 +87,24 @@ const TYPE_MAP: Record<string, BillingEventType> = {
   "payment.failed": "payment_failed",
   "subscription.active": "subscription_active",
   "subscription.renewed": "subscription_renewed",
+  "subscription.updated": "subscription_updated",
   "subscription.on_hold": "subscription_on_hold",
+  "subscription.past_due": "subscription_past_due",
   "subscription.cancelled": "subscription_cancelled",
   "subscription.expired": "subscription_expired",
   "subscription.failed": "subscription_failed",
   "refund.succeeded": "refund_succeeded",
+  "refund.failed": "refund_failed",
 };
 
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+/** Only well-formed ISO dates reach the timestamptz column (a bad value would wedge retries). */
+const isoDate = (v: unknown) => {
+  const s = str(v);
+  return s && !Number.isNaN(Date.parse(s)) ? new Date(s).toISOString() : undefined;
+};
 
 export class DodoAdapter implements BillingAdapter {
   readonly id = "dodo";
@@ -136,28 +152,46 @@ export class DodoAdapter implements BillingAdapter {
 
   async parseWebhook(rawBody: string, headers: Headers): Promise<BillingEvent> {
     const eventId = verifySignature(rawBody, headers);
-    const env = JSON.parse(rawBody) as { type?: string; data?: Record<string, unknown> };
-    const data = env.data ?? {};
-    const customer = (data.customer ?? {}) as Record<string, unknown>;
-    const metadata = (data.metadata ?? {}) as Record<string, unknown>;
-    const cart = Array.isArray(data.product_cart) ? (data.product_cart as { product_id?: string }[]) : [];
-    const rawType = env.type ?? "unknown";
-    const subscriptionId = str(data.subscription_id);
+    // Signature already verified; every field below is optional and type-checked.
+    const env = obj(JSON.parse(rawBody));
+    const data = obj(env.data);
+    const customer = obj(data.customer);
+    const metadata = obj(data.metadata);
+    const cart = Array.isArray(data.product_cart) ? data.product_cart.map(obj) : [];
+    const rawType = str(env.type) ?? "unknown";
+    const payloadType = str(data.payload_type);
+    const businessId = str(env.business_id);
+    const expectedBusiness = process.env.DODO_PAYMENTS_BUSINESS_ID;
+    if (expectedBusiness && businessId && businessId !== expectedBusiness) {
+      throw new WebhookSignatureError("Webhook is for a different Dodo business");
+    }
+    const subscriptionId = str(data.subscription_id) ?? (Array.isArray(data.subscription_ids) ? str(data.subscription_ids[0]) : undefined);
+    const isRefund = payloadType === "Refund" || rawType.startsWith("refund.");
+    // Event family and payload must agree; a mismatched body is recorded but never applied.
+    const family = rawType.split(".")[0];
+    const expected: Record<string, string> = { payment: "Payment", subscription: "Subscription", refund: "Refund" };
+    const consistent = !payloadType || !expected[family] || expected[family] === payloadType;
     return {
       provider: this.id,
       eventId,
       rawType,
-      type: TYPE_MAP[rawType] ?? "ignored",
+      type: consistent ? TYPE_MAP[rawType] ?? "ignored" : "ignored",
       accountId: str(metadata.account_id),
-      itemId: str(metadata.item_id) ?? this.itemForProduct(str(data.product_id) ?? cart[0]?.product_id),
+      itemId: str(metadata.item_id) ?? this.itemForProduct(str(data.product_id) ?? str(cart[0]?.product_id)),
       customerId: str(customer.customer_id),
       email: str(customer.email),
       paymentId: str(data.payment_id),
       subscriptionId,
-      renewsAt: str(data.next_billing_date),
-      amountMinor: typeof data.total_amount === "number" ? data.total_amount : undefined,
+      renewsAt: isoDate(data.next_billing_date),
+      amountMinor: num(isRefund ? data.amount : data.total_amount),
       currency: str(data.currency),
       forSubscription: rawType.startsWith("payment.") && Boolean(subscriptionId),
+      refundId: str(data.refund_id),
+      status: str(data.status),
+      graceEndsAt: isoDate(data.past_due_ends_at) ?? isoDate(data.grace_period_ends_at),
+      payloadType,
+      businessId,
+      isPartial: isRefund ? data.is_partial === true : undefined,
       payload: env,
     };
   }

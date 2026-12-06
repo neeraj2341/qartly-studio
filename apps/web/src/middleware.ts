@@ -5,12 +5,16 @@ import { NextResponse, type NextRequest } from "next/server";
  * In production the Studio refuses every gated request while STUDIO_PASSWORD is unset,
  * so a missing env var can never leave GPU dispatch open to the public. Local dev
  * (NODE_ENV !== "production") stays open without a password.
- * The Modal webhook is outside the matcher and authenticates with its own bearer secret.
+ * With PAYWALL_ENABLED=true the app is public and accounts are the gate instead: every paid
+ * route (dispatch, re-roll, export) requires a signed-in account with credits, so the
+ * missing-password lock is lifted. If STUDIO_PASSWORD is also set it still applies (private beta).
+ * The Modal and billing webhooks are outside the matcher and authenticate with their own secrets.
  */
 export function middleware(req: NextRequest) {
   const password = process.env.STUDIO_PASSWORD;
   if (!password) {
     if (process.env.NODE_ENV !== "production") return NextResponse.next();
+    if (/^(1|true|yes|on)$/i.test(process.env.PAYWALL_ENABLED ?? "")) return NextResponse.next();
     return new NextResponse("Qartly Studio is locked: STUDIO_PASSWORD is not configured on this server.", {
       status: 503,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },

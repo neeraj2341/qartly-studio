@@ -337,7 +337,12 @@ export function Studio({ projectId }: { projectId: string }) {
       <main className="grid min-h-[60dvh] place-items-center p-6 text-center">
         <div>
           <p className="text-rose-400">{loadError}</p>
-          <Link href="/" className="btn-ghost mt-4">← Back to projects</Link>
+          <div className="mt-4 flex justify-center gap-2">
+            {/sign in/i.test(loadError) && (
+              <Link href="/account" className="btn-primary inline-flex min-h-11 items-center">Sign in</Link>
+            )}
+            <Link href="/" className="btn-ghost inline-flex min-h-11 items-center">← Back to projects</Link>
+          </div>
         </div>
       </main>
     );

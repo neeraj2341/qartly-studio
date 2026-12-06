@@ -22,6 +22,7 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export const GET = route(async (_req: Request, ctx: Ctx) => {
   const { id } = await ctx.params;
+  await requireOwnedProject(id); // ownership (paywall on); no-op otherwise
   return json(await loadBundle(id));
 });
 

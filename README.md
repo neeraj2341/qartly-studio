@@ -199,8 +199,9 @@ Set Authentication → URL Configuration → Site URL to your `APP_BASE_URL`. Lo
 - Creating, rendering, re-trying and exporting need a signed-in account.
 - Each GPU scene and each export is priced in whole credits (1 credit = US$0.004 of estimated compute, rounded up, minimum 1). Credits are debited atomically when the job is dispatched and refunded automatically if it fails or can't start.
 - Users only see their own projects. The Modal per-video and monthly caps still apply to everyone.
-- **Founder bypass:** accounts in `FOUNDER_EMAILS` (or `accounts.is_founder = true`) are never charged and see every project, so your own testing stays unblocked.
-- Turn off `STUDIO_PASSWORD` when you open the app to customers; the Basic-auth gate would block them.
+- **Founder bypass:** accounts in `FOUNDER_EMAILS` (or `accounts.is_founder = true`, set by hand in SQL) are never charged and see every project, so your own testing stays unblocked. The env list is checked on every request; removing an email revokes the bypass immediately.
+- **Access gate:** in production, the middleware returns 503 when `STUDIO_PASSWORD` is unset and the paywall is off (fail-closed). With `PAYWALL_ENABLED=true`, sign-in and credits are the gate, so you can leave `STUDIO_PASSWORD` unset to open the app to customers. Set it as well for a password-protected private beta.
+- **Paywall off:** nothing needs an account. If the accounts tables are unavailable (for example, migration 003 isn't applied yet), signed-in sessions fall back to anonymous instead of breaking renders.
 
 **Pricing.** `lib/billing/catalog.ts` holds fixed, clean price points per currency:
 
@@ -217,7 +218,23 @@ The currency is picked from the account preference, then a manual switch (cookie
 2. Add a webhook endpoint `${APP_BASE_URL}/api/webhooks/billing` for `payment.*`, `subscription.*` and `refund.*`, then copy its secret to `DODO_PAYMENTS_WEBHOOK_KEY`.
 3. Set `DODO_PAYMENTS_API_KEY` and `DODO_PAYMENTS_ENVIRONMENT` (`test_mode` / `live_mode`).
 
-Checkout uses `POST /checkouts` (metadata carries `account_id` and `item_id`). The portal uses `POST /customers/{id}/customer-portal/session`. Webhooks are verified with the Standard Webhooks HMAC (`webhook-id`, `webhook-timestamp`, `webhook-signature`, 5-minute tolerance). Every event id is stored in `billing_events` first, and each grant has its own idempotency key (`pay:…`, `sub:…:{period}`), so retries and duplicate deliveries never double-credit.
+Checkout uses `POST /checkouts` (metadata carries `account_id` and `item_id`). The portal uses `POST /customers/{id}/customer-portal/session`.
+
+**Webhooks.**
+- **Verification.** Standard Webhooks HMAC-SHA256 over `{webhook-id}.{webhook-timestamp}.{raw body}`, compared in constant time against each `v1,<base64>` entry in `webhook-signature`, with a 5-minute timestamp tolerance. The key is the base64 secret after `whsec_`. If `DODO_PAYMENTS_BUSINESS_ID` is set, events for another `business_id` are rejected.
+- **Parsing.** Every field of the envelope (`business_id`, `type`, `timestamp`, `data.payload_type`) and of `data` is type-checked and optional. An event whose `type` family doesn't match `data.payload_type` is recorded but not applied.
+- **Idempotency.** The event id (`webhook-id`) is stored in `billing_events` before it is applied, and each grant has its own key, so retries and duplicates never double-credit.
+
+| Event | Effect |
+|---|---|
+| `payment.succeeded` (pack, no `subscription_id`) | +pack credits, key `pay:{payment_id}` |
+| `subscription.active` / `subscription.renewed` | plan active, `next_billing_date` saved, +plan credits once per period (key `sub:{subscription_id}:{next_billing_date}`; `active` without a date uses `initial`) |
+| `subscription.updated` | status sync from `data.status` only, never credits |
+| `subscription.on_hold` / `subscription.past_due` | plan "Payment needed" (grace end `past_due_ends_at` noted); existing credits stay |
+| `subscription.failed` / `cancelled` / `expired` | plan status updated; existing credits stay |
+| `refund.succeeded` (full, `status` succeeded) | reverses the original pack grant, found by `payment_id`, so payloads without `customer`/`metadata` still work |
+| `refund.succeeded` (`is_partial: true`) | recorded only, flagged for manual review |
+| `refund.failed`, others | recorded only |
 
 **Account page** (`/account`): sign-in and profile, plan, balance and status, top-up and *Manage billing* (portal), default currency, language, format and shape, usage history (wallet and jobs), and exports and media (download MP4/SRT, delete an export, delete a project and its stored files).
 

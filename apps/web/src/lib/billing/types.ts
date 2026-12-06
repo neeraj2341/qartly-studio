@@ -24,11 +24,14 @@ export type BillingEventType =
   | "payment_failed"
   | "subscription_active"
   | "subscription_renewed"
+  | "subscription_updated"
   | "subscription_on_hold"
+  | "subscription_past_due"
   | "subscription_cancelled"
   | "subscription_expired"
   | "subscription_failed"
   | "refund_succeeded"
+  | "refund_failed"
   | "ignored";
 
 export interface BillingEvent {
@@ -47,6 +50,17 @@ export interface BillingEvent {
   currency?: string;
   /** True when a payment belongs to a subscription (credits come from subscription events). */
   forSubscription?: boolean;
+  refundId?: string;
+  /** Provider status of the object in `data` (subscription / refund / payment status). */
+  status?: string;
+  /** End of a past-due grace period, when the provider sends one. */
+  graceEndsAt?: string;
+  /** Envelope `data.payload_type` (Payment | Subscription | Refund | …). */
+  payloadType?: string;
+  /** Envelope `business_id`. */
+  businessId?: string;
+  /** Partial refunds aren't auto-deducted (amount ratio unknown) — flagged for review. */
+  isPartial?: boolean;
   payload: unknown;
 }
 

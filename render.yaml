@@ -52,6 +52,8 @@ services:
         sync: false
       - key: DODO_PAYMENTS_WEBHOOK_KEY
         sync: false
+      - key: DODO_PAYMENTS_BUSINESS_ID
+        sync: false
       - key: DODO_PAYMENTS_ENVIRONMENT
         value: test_mode
       - key: DODO_PRODUCT_IDS
