@@ -2,7 +2,7 @@ import "server-only";
 import type { AccountSummary } from "./billing/catalog";
 import { CATALOG, CURRENCIES, getItem } from "./billing/catalog";
 import { resolveCurrency } from "./billing/geo";
-import { getBillingAdapter } from "./billing";
+import { billingMode, getBillingAdapter } from "./billing";
 import { isSupabaseConfigured } from "./db";
 import { creditBalance, getViewer, paywallEnabled } from "./entitlements";
 
@@ -34,6 +34,7 @@ export async function accountSummary(): Promise<AccountSummary> {
     },
     has_billing_customer: Boolean(a?.billing_customer_id),
     billing_configured: adapterOk,
+    billing_mode: billingMode(),
     available_items: available,
     currency: choice.currency,
     currency_source: choice.source,

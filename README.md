@@ -217,6 +217,9 @@ The currency is picked from the account preference, then a manual switch (cookie
 1. In Dodo, create one product per item × currency (one-time for packs, subscription for Pro) at the prices above. Put the ids in `DODO_PRODUCT_IDS`.
 2. Add a webhook endpoint `${APP_BASE_URL}/api/webhooks/billing` for `payment.*`, `subscription.*` and `refund.*`, then copy its secret to `DODO_PAYMENTS_WEBHOOK_KEY`.
 3. Set `DODO_PAYMENTS_API_KEY` and `DODO_PAYMENTS_ENVIRONMENT` (`test_mode` / `live_mode`).
+   - **Test mode (the default):** if the variable is unset or anything other than `live_mode`, every call goes to `https://test.dodopayments.com`, and the pricing, account and upgrade screens show a **Test Mode** badge. Use the test-mode API key and webhook secret; live keys are rejected there.
+   - **Setup errors:** a missing API key, a missing `DODO_PRODUCT_IDS` entry, an unknown `BILLING_PROVIDER` or a rejected key all return `503 {"error":"Billing checkout is in test setup mode","details":{"code":"billing_not_configured",…}}` instead of a 500.
+   - **Going live:** switch to `live_mode` and swap in the live key, webhook secret and product ids together.
 
 Checkout uses `POST /checkouts` (metadata carries `account_id` and `item_id`). The portal uses `POST /customers/{id}/customer-portal/session`.
 

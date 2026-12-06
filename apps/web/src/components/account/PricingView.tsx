@@ -52,6 +52,7 @@ export function PricingView({ initial, examples, faq }: { initial: AccountSummar
         signedIn={account.signed_in}
         available={account.available_items}
         billingConfigured={account.billing_configured}
+        mode={account.billing_mode}
         returnTo="/pricing"
         onNeedSignIn={() => (window.location.href = "/account")}
       />

@@ -217,6 +217,8 @@ export interface AccountSummary {
   plan: { id: string; name: string; status: string; renews_at: string | null };
   has_billing_customer: boolean;
   billing_configured: boolean;
+  /** "test" whenever the provider isn't explicitly in live mode → UI shows a Test Mode badge. */
+  billing_mode: "test" | "live";
   /** Catalog items purchasable in the resolved currency. */
   available_items: string[];
   currency: Currency;

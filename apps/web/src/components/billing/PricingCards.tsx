@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { CATALOG, formatMoney, type Currency } from "@/lib/billing/catalog";
 import { formatCredits, startCheckout } from "@/lib/use-account";
+import { TestModeBadge } from "./TestModeBadge";
 
 interface Props {
   currency: Currency;
@@ -12,10 +13,11 @@ interface Props {
   returnTo?: string;
   onNeedSignIn?: () => void;
   compact?: boolean;
+  mode?: "test" | "live";
 }
 
 /** Packs + plan at fixed, clean price points per currency. */
-export function PricingCards({ currency, signedIn, available, billingConfigured, returnTo, onNeedSignIn, compact }: Props) {
+export function PricingCards({ currency, signedIn, available, billingConfigured, returnTo, onNeedSignIn, compact, mode }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,6 +35,11 @@ export function PricingCards({ currency, signedIn, available, billingConfigured,
 
   return (
     <div>
+      {mode !== "live" && (
+        <p className="mb-2 flex items-center gap-2 text-xs text-ink-400">
+          <TestModeBadge mode={mode} /> Checkout runs in Dodo test mode — use a test card; nothing is really charged.
+        </p>
+      )}
       <div className={`grid gap-3 ${compact ? "sm:grid-cols-3" : "md:grid-cols-3"}`}>
         {CATALOG.map((item) => {
           const price = item.prices[currency];
@@ -66,7 +73,7 @@ export function PricingCards({ currency, signedIn, available, billingConfigured,
         })}
       </div>
       {error && <p className="mt-2 text-sm text-rose-400">{error}</p>}
-      {signedIn && !billingConfigured && <p className="mt-2 text-xs text-ink-400">Payments aren&apos;t switched on yet on this server.</p>}
+      {signedIn && !billingConfigured && <p className="mt-2 text-xs text-ink-400">Billing checkout is in test setup mode — purchases open once products are configured.</p>}
     </div>
   );
 }

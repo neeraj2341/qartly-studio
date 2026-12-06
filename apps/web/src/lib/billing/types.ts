@@ -67,6 +67,8 @@ export interface BillingEvent {
 export interface BillingAdapter {
   readonly id: string;
   readonly label: string;
+  /** "test" until the provider's live mode is switched on explicitly. */
+  readonly mode: BillingMode;
   isConfigured(): boolean;
   /** Is a product configured for this item in this currency? */
   supports(itemId: string, currency: Currency): boolean;
@@ -75,6 +77,11 @@ export interface BillingAdapter {
   /** Verifies the signature (throws WebhookSignatureError) and normalizes the event. */
   parseWebhook(rawBody: string, headers: Headers): Promise<BillingEvent>;
 }
+
+export type BillingMode = "test" | "live";
+
+/** Message + code for every "can't take payments yet" path (503, never an unhandled 500). */
+export const BILLING_SETUP_MESSAGE = "Billing checkout is in test setup mode";
 
 export class WebhookSignatureError extends Error {
   status = 401;

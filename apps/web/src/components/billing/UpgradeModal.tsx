@@ -5,6 +5,7 @@ import { formatCredits, useAccount } from "@/lib/use-account";
 import { CurrencySwitcher } from "./CurrencySwitcher";
 import { PricingCards } from "./PricingCards";
 import { SignInForm } from "./SignInForm";
+import { TestModeBadge } from "./TestModeBadge";
 
 export interface UpgradeReason {
   code: "credits_required" | "sign_in_required";
@@ -31,8 +32,9 @@ export function UpgradeModal({ reason, onClose, returnTo }: { reason: UpgradeRea
       <div className="card max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-b-none p-5 sm:rounded-b-xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 id="upgrade-title" className="text-lg font-semibold">
+            <h2 id="upgrade-title" className="flex items-center gap-2 text-lg font-semibold">
               {!signedIn ? "Sign in to keep creating" : "Add credits to continue"}
+              {account && <TestModeBadge mode={account.billing_mode} />}
             </h2>
             <p className="mt-1 text-sm text-ink-300">
               {!signedIn
@@ -68,6 +70,7 @@ export function UpgradeModal({ reason, onClose, returnTo }: { reason: UpgradeRea
                 signedIn
                 available={account.available_items}
                 billingConfigured={account.billing_configured}
+                mode={account.billing_mode}
                 returnTo={returnTo}
               />
               <p className="text-xs text-ink-400">

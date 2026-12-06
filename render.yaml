@@ -41,7 +41,7 @@ services:
       - key: SESSION_SECRET
         generateValue: true
       - key: PAYWALL_ENABLED
-        value: "false"
+        value: "true"
       - key: FOUNDER_EMAILS
         sync: false
       - key: SIGNUP_BONUS_CREDITS

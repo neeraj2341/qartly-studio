@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CurrencySwitcher } from "@/components/billing/CurrencySwitcher";
 import { PricingCards } from "@/components/billing/PricingCards";
 import { SignInForm } from "@/components/billing/SignInForm";
+import { TestModeBadge } from "@/components/billing/TestModeBadge";
 import { api, formatDuration } from "@/lib/api-client";
 import type { ActivityItem } from "@/lib/billing/catalog";
 import { FORMAT_INFO } from "@/lib/catalog";
@@ -167,7 +168,7 @@ export function AccountView() {
           </div>
         </Section>
 
-        <Section title="Plan & credits">
+        <Section title="Plan & credits" action={<TestModeBadge mode={account.billing_mode} />}>
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <div className="label">Balance</div>
@@ -230,7 +231,14 @@ export function AccountView() {
 
       <div id="top-up" className="scroll-mt-20">
         <Section title="Top up">
-          <PricingCards currency={account.currency} signedIn available={account.available_items} billingConfigured={account.billing_configured} returnTo="/account" />
+          <PricingCards
+            currency={account.currency}
+            signedIn
+            available={account.available_items}
+            billingConfigured={account.billing_configured}
+            mode={account.billing_mode}
+            returnTo="/account"
+          />
         </Section>
       </div>
 

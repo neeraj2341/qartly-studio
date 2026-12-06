@@ -2,7 +2,15 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { HttpError } from "../http";
 import { CURRENCIES, type Currency } from "./catalog";
-import { WebhookSignatureError, type BillingAdapter, type BillingEvent, type BillingEventType, type CheckoutInput } from "./types";
+import {
+  BILLING_SETUP_MESSAGE,
+  WebhookSignatureError,
+  type BillingAdapter,
+  type BillingEvent,
+  type BillingEventType,
+  type BillingMode,
+  type CheckoutInput,
+} from "./types";
 
 /**
  * Dodo Payments adapter.
@@ -30,25 +38,48 @@ function productMap(): ProductMap {
   }
 }
 
-function baseUrl(): string {
-  return process.env.DODO_PAYMENTS_ENVIRONMENT === "live_mode" ? "https://live.dodopayments.com" : "https://test.dodopayments.com";
+export const DODO_BASE_URLS = {
+  test_mode: "https://test.dodopayments.com",
+  live_mode: "https://live.dodopayments.com",
+} as const;
+
+/** Only an explicit DODO_PAYMENTS_ENVIRONMENT=live_mode goes live; unset or anything else is test_mode. */
+export function dodoEnvironment(): keyof typeof DODO_BASE_URLS {
+  return process.env.DODO_PAYMENTS_ENVIRONMENT?.trim() === "live_mode" ? "live_mode" : "test_mode";
 }
 
+const setupError = (reason: string, extra: Record<string, unknown> = {}) =>
+  new HttpError(503, BILLING_SETUP_MESSAGE, { code: "billing_not_configured", reason, mode: dodoEnvironment(), ...extra });
+
 async function dodo<T>(path: string, init: { method: string; body?: unknown }): Promise<T> {
-  const key = process.env.DODO_PAYMENTS_API_KEY;
-  if (!key) throw new HttpError(503, "Payments are not configured yet.");
-  const res = await fetch(`${baseUrl()}${path}`, {
-    method: init.method,
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    cache: "no-store",
-  });
+  const key = process.env.DODO_PAYMENTS_API_KEY?.trim();
+  if (!key) throw setupError("DODO_PAYMENTS_API_KEY is not set");
+  const url = `${DODO_BASE_URLS[dodoEnvironment()]}${path}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: init.method,
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (err) {
+    console.error(`[billing] Dodo ${init.method} ${path} unreachable: ${(err as Error).message}`);
+    throw new HttpError(502, "Couldn't reach the payment provider. Please try again.", { code: "billing_unreachable" });
+  }
   const text = await res.text();
   if (!res.ok) {
     console.error(`[billing] Dodo ${init.method} ${path} → ${res.status}: ${text.slice(0, 500)}`);
-    throw new HttpError(502, `Payment provider error (${res.status}). Please try again.`);
+    // 401/403: wrong key for this environment (test keys only work on test.dodopayments.com).
+    if (res.status === 401 || res.status === 403) throw setupError(`Dodo rejected the API key (${res.status}) for ${dodoEnvironment()}`);
+    throw new HttpError(502, `Payment provider error (${res.status}). Please try again.`, { code: "billing_provider_error" });
   }
-  return (text ? JSON.parse(text) : {}) as T;
+  try {
+    return (text ? JSON.parse(text) : {}) as T;
+  } catch {
+    throw new HttpError(502, "Payment provider sent an unreadable reply.", { code: "billing_provider_error" });
+  }
 }
 
 function verifySignature(rawBody: string, headers: Headers): string {
@@ -110,8 +141,12 @@ export class DodoAdapter implements BillingAdapter {
   readonly id = "dodo";
   readonly label = "Dodo Payments";
 
+  get mode(): BillingMode {
+    return dodoEnvironment() === "live_mode" ? "live" : "test";
+  }
+
   isConfigured() {
-    return Boolean(process.env.DODO_PAYMENTS_API_KEY && process.env.DODO_PRODUCT_IDS);
+    return Boolean(process.env.DODO_PAYMENTS_API_KEY?.trim() && Object.keys(productMap()).length);
   }
 
   supports(itemId: string, currency: Currency) {
@@ -129,7 +164,7 @@ export class DodoAdapter implements BillingAdapter {
 
   async createCheckout(input: CheckoutInput) {
     const productId = productMap()[input.item.id]?.[input.currency];
-    if (!productId) throw new HttpError(400, `${input.item.name} isn't available in ${input.currency} yet.`);
+    if (!productId) throw setupError(`No DODO_PRODUCT_IDS entry for ${input.item.id}/${input.currency}`, { item: input.item.id, currency: input.currency });
     const res = await dodo<{ session_id: string; checkout_url: string | null }>("/checkouts", {
       method: "POST",
       body: {
@@ -140,13 +175,14 @@ export class DodoAdapter implements BillingAdapter {
         metadata: { account_id: input.accountId, item_id: input.item.id, currency: input.currency, app: "qartly" },
       },
     });
-    if (!res.checkout_url) throw new HttpError(502, "Payment provider returned no checkout URL.");
-    return { url: res.checkout_url, sessionId: res.session_id };
+    if (typeof res.checkout_url !== "string" || !res.checkout_url) throw new HttpError(502, "Payment provider returned no checkout URL.", { code: "billing_provider_error" });
+    return { url: res.checkout_url, sessionId: String(res.session_id ?? "") };
   }
 
   async createPortal({ customerId, returnUrl }: { customerId: string; returnUrl: string }) {
     const qs = new URLSearchParams({ return_url: returnUrl });
-    const res = await dodo<{ link: string }>(`/customers/${encodeURIComponent(customerId)}/customer-portal/session?${qs}`, { method: "POST" });
+    const res = await dodo<{ link?: string }>(`/customers/${encodeURIComponent(customerId)}/customer-portal/session?${qs}`, { method: "POST" });
+    if (typeof res.link !== "string" || !res.link) throw new HttpError(502, "Payment provider returned no portal link.", { code: "billing_provider_error" });
     return { url: res.link };
   }
 
