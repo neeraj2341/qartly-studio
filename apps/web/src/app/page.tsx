@@ -12,7 +12,7 @@ export default async function Dashboard() {
   const warnings = [
     !isSupabaseConfigured() && "Supabase is not configured — using a temporary in-memory store (data resets on restart; GPU renders disabled).",
     !isModalConfigured() && "Modal is not configured — set MODAL_SUBMIT_URL and MODAL_DISPATCH_TOKEN to render.",
-    !process.env.GEMINI_API_KEY && !process.env.GOOGLE_API_KEY && "GEMINI_API_KEY is not set — beat planning uses the offline sentence splitter.",
+    process.env.SHOW_GEMINI_WARNING === "true" && !process.env.GEMINI_API_KEY && !process.env.GOOGLE_API_KEY && "GEMINI_API_KEY is not set — beat planning uses the offline sentence splitter.",
   ].filter(Boolean) as string[];
 
   return (
